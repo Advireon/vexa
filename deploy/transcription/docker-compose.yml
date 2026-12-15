@@ -22,7 +22,9 @@ services:
     depends_on:
       - transcription-worker-1
     restart: unless-stopped
-    networks: [transcription-net]
+    networks: 
+      - transcription-net
+      - vexa-bots
 
   # Worker 1 (GPU). Scale out by uncommenting worker-2/3 here AND in nginx.conf.
   transcription-worker-1:
@@ -71,6 +73,10 @@ services:
 networks:
   transcription-net:
     driver: bridge
+
+  vexa-bots:
+    external: true
+    name: vexa-v012_bots
 
 volumes:
   # downloaded model weights — a named volume, so weights never land in the working tree
