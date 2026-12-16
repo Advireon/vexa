@@ -22,7 +22,9 @@ services:
     depends_on:
       - transcription-worker-1
     restart: unless-stopped
-    networks: [transcription-net]
+    networks: 
+      - transcription-net
+      - vexa-bots
 
   # Worker 1 (GPU). Scale out by uncommenting worker-2/3 here AND in nginx.conf.
   transcription-worker-1:
@@ -36,6 +38,12 @@ services:
       - DEVICE=cuda
       - COMPUTE_TYPE=${COMPUTE_TYPE:-int8}
       - API_TOKEN=${API_TOKEN:-}
+      - DEEPGRAM_ENABLED=${DEEPGRAM_ENABLED:-false}
+      - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY:-}
+      - DEEPGRAM_MODEL=${DEEPGRAM_MODEL:-nova-3}
+      - DEEPGRAM_LANGUAGE=${DEEPGRAM_LANGUAGE:-en}
+      - DEEPGRAM_TIMEOUT_S=${DEEPGRAM_TIMEOUT_S:-60}
+      - DEEPGRAM_MAX_IN_FLIGHT=${DEEPGRAM_MAX_IN_FLIGHT:-4}
       - VAD_MIN_SILENCE_DURATION_MS=${VAD_MIN_SILENCE_DURATION_MS:-80}
     volumes:
       - transcription-models:/app/models
@@ -71,6 +79,10 @@ services:
 networks:
   transcription-net:
     driver: bridge
+
+  vexa-bots:
+    external: true
+    name: vexa-v012_bots
 
 volumes:
   # downloaded model weights — a named volume, so weights never land in the working tree
