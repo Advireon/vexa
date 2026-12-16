@@ -11,14 +11,16 @@ import threading
 import uuid
 import httpx
 import json
+import secrets
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-from typing import Optional, List, Dict, Any, Tuple
+from datetime import datetime, timezone
+from typing import Optional, List, Dict, Any, Tuple, AsyncIterator
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Depends, Request
-from fastapi.responses import JSONResponse
-from fastapi.security import APIKeyHeader
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.security import APIKeyHeader, HTTPBasic, HTTPBasicCredentials
 import uvicorn
 from faster_whisper import WhisperModel
 # faster-whisper uses CTranslate2 internally (no PyTorch needed)
@@ -109,10 +111,67 @@ DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3").strip()
 DEEPGRAM_LANGUAGE = os.getenv("DEEPGRAM_LANGUAGE", "en").strip()
 DEEPGRAM_TIMEOUT_S = _env_float("DEEPGRAM_TIMEOUT_S", 60.0)
 DEEPGRAM_MAX_IN_FLIGHT = max(1, _env_int("DEEPGRAM_MAX_IN_FLIGHT", 4))
+DEEPGRAM_SHADOW_MAX_RECORDS = max(1, _env_int("DEEPGRAM_SHADOW_MAX_RECORDS", 50))
 
 _deepgram_in_flight = 0
 _deepgram_in_flight_lock = threading.Lock()
 _deepgram_tasks: set[asyncio.Task] = set()
+_deepgram_shadow_records: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+_deepgram_shadow_records_lock = threading.Lock()
+_deepgram_shadow_revision = 0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _create_deepgram_shadow_record(request_id: str, request_received_at: str) -> None:
+    global _deepgram_shadow_revision
+    record = {
+        "request_id": request_id,
+        "request_received_at": request_received_at,
+        "audio_duration_seconds": None,
+        "model": DEEPGRAM_MODEL,
+        "deepgram_request_started_at": None,
+        "deepgram_response_received_at": None,
+        "deepgram_processing_seconds": None,
+        "result_published_at": None,
+        "status": "Pending",
+        "transcript": None,
+        "error": None,
+    }
+    with _deepgram_shadow_records_lock:
+        _deepgram_shadow_records[request_id] = record
+        while len(_deepgram_shadow_records) > DEEPGRAM_SHADOW_MAX_RECORDS:
+            _deepgram_shadow_records.popitem(last=False)
+        _deepgram_shadow_revision += 1
+
+
+def _update_deepgram_shadow_record(request_id: str, **changes: Any) -> None:
+    global _deepgram_shadow_revision
+    with _deepgram_shadow_records_lock:
+        record = _deepgram_shadow_records.get(request_id)
+        if record is None:
+            return
+        record.update(changes)
+        _deepgram_shadow_revision += 1
+
+
+def _deepgram_shadow_snapshot() -> Tuple[int, List[Dict[str, Any]]]:
+    with _deepgram_shadow_records_lock:
+        return (
+            _deepgram_shadow_revision,
+            [dict(record) for record in reversed(_deepgram_shadow_records.values())],
+        )
+
+
+def _fail_deepgram_shadow(request_id: str, message: str, **details: Any) -> None:
+    details.update(
+        status="Failed",
+        error=message,
+        result_published_at=_utc_now(),
+    )
+    _update_deepgram_shadow_record(request_id, **details)
 
 
 def _reserve_deepgram_slot() -> bool:
@@ -136,8 +195,15 @@ async def _run_deepgram_shadow(
     request_id: str,
     language: Optional[str],
 ) -> None:
-    started = time.time()
+    request_started = time.perf_counter()
+    request_started_at = _utc_now()
+    response_received_at = None
+    processing_seconds = None
     try:
+        _update_deepgram_shadow_record(
+            request_id,
+            deepgram_request_started_at=request_started_at,
+        )
         params = {
             "model": DEEPGRAM_MODEL,
             "smart_format": "true",
@@ -156,6 +222,8 @@ async def _run_deepgram_shadow(
                 headers=headers,
                 content=audio_bytes,
             )
+            response_received_at = _utc_now()
+            processing_seconds = round(time.perf_counter() - request_started, 3)
             response.raise_for_status()
 
         result = response.json()
@@ -163,21 +231,51 @@ async def _run_deepgram_shadow(
         alternatives = channels[0].get("alternatives", []) if channels else []
         transcript = alternatives[0].get("transcript", "") if alternatives else ""
         utterances = result.get("results", {}).get("utterances", [])
+        published_at = _utc_now()
+        _update_deepgram_shadow_record(
+            request_id,
+            deepgram_response_received_at=response_received_at,
+            deepgram_processing_seconds=processing_seconds,
+            result_published_at=published_at,
+            status="Completed",
+            transcript=transcript,
+            error=None,
+        )
 
         logger.info(
             f"[SHADOW][{request_id}] Deepgram completed in "
-            f"{time.time() - started:.2f}s - "
+            f"{processing_seconds:.2f}s - "
             f"utterances={len(utterances)}, transcript={transcript!r}"
         )
-    except httpx.HTTPStatusError as exc:
-        logger.error(
-            f"[SHADOW][{request_id}] Deepgram HTTP {exc.response.status_code}: "
-            f"{exc.response.text[:500]}"
+    except asyncio.CancelledError:
+        _fail_deepgram_shadow(
+            request_id,
+            "Deepgram request was cancelled",
+            deepgram_processing_seconds=round(time.perf_counter() - request_started, 3),
         )
+        raise
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if processing_seconds is None:
+            processing_seconds = round(time.perf_counter() - request_started, 3)
+        _fail_deepgram_shadow(
+            request_id,
+            f"Deepgram HTTP {status_code}",
+            deepgram_response_received_at=response_received_at,
+            deepgram_processing_seconds=processing_seconds,
+        )
+        logger.error(f"[SHADOW][{request_id}] Deepgram HTTP {status_code}")
     except Exception as exc:
+        if processing_seconds is None:
+            processing_seconds = round(time.perf_counter() - request_started, 3)
+        _fail_deepgram_shadow(
+            request_id,
+            f"Deepgram request failed ({type(exc).__name__})",
+            deepgram_response_received_at=response_received_at,
+            deepgram_processing_seconds=processing_seconds,
+        )
         logger.error(
-            f"[SHADOW][{request_id}] Deepgram failed: "
-            f"{type(exc).__name__}: {exc}"
+            f"[SHADOW][{request_id}] Deepgram failed: {type(exc).__name__}"
         )
     finally:
         _release_deepgram_slot()
@@ -188,11 +286,27 @@ def _schedule_deepgram_shadow(
     content_type: str,
     request_id: str,
     language: Optional[str],
+    request_received_at: str,
 ) -> None:
-    if not DEEPGRAM_ENABLED or not DEEPGRAM_API_KEY or not audio_bytes:
+    _create_deepgram_shadow_record(request_id, request_received_at)
+
+    if not DEEPGRAM_ENABLED:
+        _fail_deepgram_shadow(request_id, "Deepgram shadow is disabled.")
+        return
+
+    if not DEEPGRAM_API_KEY:
+        _fail_deepgram_shadow(request_id, "Deepgram API key is not configured.")
+        return
+
+    if not audio_bytes:
+        _fail_deepgram_shadow(request_id, "No audio was received.")
         return
 
     if not _reserve_deepgram_slot():
+        message = (
+            "Deepgram concurrency limit reached; this request was skipped."
+        )
+        _fail_deepgram_shadow(request_id, message)
         logger.warning(
             f"[SHADOW][{request_id}] Deepgram skipped: "
             f"maximum in-flight requests reached ({DEEPGRAM_MAX_IN_FLIGHT})"
@@ -209,9 +323,16 @@ def _schedule_deepgram_shadow(
             f"[SHADOW][{request_id}] Deepgram copy scheduled "
             f"({len(audio_bytes)} bytes, content_type={content_type})"
         )
-    except Exception:
+    except Exception as exc:
         _release_deepgram_slot()
-        logger.exception(f"[SHADOW][{request_id}] Could not schedule Deepgram")
+        _fail_deepgram_shadow(
+            request_id,
+            f"Deepgram task could not be scheduled ({type(exc).__name__})",
+        )
+        logger.error(
+            f"[SHADOW][{request_id}] Could not schedule Deepgram: "
+            f"{type(exc).__name__}"
+        )
 
 
 def _looks_like_silence(segments: List[Dict[str, Any]]) -> bool:
@@ -238,6 +359,7 @@ def _looks_like_hallucination(segments: List[Dict[str, Any]]) -> bool:
 # API Token Authentication
 API_TOKEN = os.getenv("API_TOKEN", "").strip()
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+HTTP_BASIC = HTTPBasic(auto_error=False, realm="Deepgram comparison")
 
 async def verify_api_token(
     request: Request,
@@ -265,6 +387,35 @@ async def verify_api_token(
         status_code=401,
         detail="Invalid or missing API token"
     )
+
+
+async def verify_deepgram_comparison_access(
+    request: Request,
+    api_key: Optional[str] = Depends(API_KEY_HEADER),
+    credentials: Optional[HTTPBasicCredentials] = Depends(HTTP_BASIC),
+) -> bool:
+    if not API_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="Deepgram comparison requires API_TOKEN to be configured",
+        )
+
+    if (
+        credentials
+        and credentials.username == "vexa"
+        and secrets.compare_digest(credentials.password, API_TOKEN)
+    ):
+        return True
+
+    try:
+        return await verify_api_token(request, api_key)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API token",
+            headers={"WWW-Authenticate": 'Basic realm="Deepgram comparison"'},
+        ) from exc
+
 
 _VEXA_ENV = os.getenv("VEXA_ENV", "development")
 _PUBLIC_DOCS = _VEXA_ENV != "production"
@@ -512,6 +663,8 @@ async def transcribe_audio(
     """
     if not requested_model:
         raise HTTPException(status_code=400, detail="Model parameter is required")
+    request_received_at = _utc_now()
+    comparison_id = uuid.uuid4().hex[:10]
     global waiting_requests, active_realtime_requests, active_deferred_requests
 
     tier_from_header = request.headers.get("X-Transcription-Tier")
@@ -581,12 +734,12 @@ async def transcribe_audio(
         audio_bytes = await file.read()
         logger.info(f"Worker {WORKER_ID} read {len(audio_bytes)} bytes of audio data")
 
-        comparison_id = uuid.uuid4().hex[:10]
         _schedule_deepgram_shadow(
             audio_bytes=audio_bytes,
             content_type=file.content_type or "application/octet-stream",
             request_id=comparison_id,
             language=language,
+            request_received_at=request_received_at,
         )
         
         # Convert to format suitable for faster-whisper
@@ -621,6 +774,12 @@ async def transcribe_audio(
             except Exception as e2:
                 logger.error(f"Worker {WORKER_ID} ffmpeg fallback also failed: {e2}")
                 raise HTTPException(status_code=400, detail=f"Failed to decode audio file: {e2}")
+
+        if sample_rate > 0 and len(audio_array):
+            _update_deepgram_shadow_record(
+                comparison_id,
+                audio_duration_seconds=round(float(len(audio_array)) / sample_rate, 3),
+            )
         
         # Ensure mono audio (convert stereo to mono if needed)
         if len(audio_array.shape) > 1:
@@ -796,6 +955,203 @@ async def transcribe_audio(
 
         if semaphore_acquired:
             transcription_semaphore.release()
+
+
+SHADOW_PAGE_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deepgram Shadow Comparison</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1.5rem; color: #17202a; background: #f5f7fa; }
+    h1 { margin: 0 0 .4rem; font-size: 1.5rem; }
+    .note { max-width: 70rem; padding: .8rem 1rem; background: #fff; border-left: 4px solid #2874a6; }
+    #connection { margin: 1rem 0; color: #34495e; }
+    .table-wrap { overflow-x: auto; background: #fff; border: 1px solid #d5d8dc; }
+    table { width: 100%; min-width: 1050px; border-collapse: collapse; }
+    th, td { padding: .65rem; border-bottom: 1px solid #e5e7e9; text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; background: #eaf0f6; }
+    .transcript { min-width: 20rem; max-width: 36rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .error { color: #922b21; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .muted { color: #626567; }
+    .status { font-weight: 650; }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Deepgram Nova-3 shadow comparison</h1>
+  <p class="note">
+    Deepgram receives completed audio through prerecorded <code>/v1/listen</code>; it does not
+    produce live partial transcripts. The first visible text and the complete transcript are the
+    same event. Start a stopwatch when the transcript appears in its row. Records are held in
+    each worker's memory only; they disappear when that worker restarts.
+  </p>
+  <p id="connection" role="status">Connecting to the worker...</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Request ID / received</th>
+          <th>Audio duration</th>
+          <th>Model / status</th>
+          <th>Deepgram timing</th>
+          <th>First + complete result</th>
+          <th>Transcript / error</th>
+        </tr>
+      </thead>
+      <tbody id="records"></tbody>
+    </table>
+  </div>
+  <script>
+    const recordsBody = document.getElementById('records');
+    const connection = document.getElementById('connection');
+
+    function cell(row, value, className) {
+      const td = document.createElement('td');
+      td.textContent = value || '-';
+      if (className) td.className = className;
+      row.appendChild(td);
+    }
+
+    function render(records) {
+      recordsBody.replaceChildren();
+      for (const record of records) {
+        const row = document.createElement('tr');
+        const first = record.status === 'Completed'
+          ? (record.transcript ? 'First + complete transcript visible' : 'Completed; no transcript text')
+          : (record.status === 'Failed' ? 'No transcript (failed)' : '-');
+        const received = `${record.request_id}\\n${record.request_received_at}`;
+        const timing = [
+          `Request started: ${record.deepgram_request_started_at || '-'}`,
+          `Response received: ${record.deepgram_response_received_at || '-'}`,
+          `Processing: ${record.deepgram_processing_seconds == null ? '-' : record.deepgram_processing_seconds + ' s'}`
+        ].join('\\n');
+        const result = record.result_published_at
+          ? `${first}\\nPublished: ${record.result_published_at}`
+          : 'Waiting for complete result';
+        const output = record.error
+          ? `Error: ${record.error}`
+          : (record.transcript || (record.status === 'Completed'
+            ? 'Completed; transcript was empty'
+            : 'Waiting for complete transcript'));
+
+        cell(row, received);
+        cell(row, record.audio_duration_seconds == null ? '-' : `${record.audio_duration_seconds} s`);
+        cell(row, `${record.model}\\n${record.status}`, 'status');
+        cell(row, timing);
+        cell(row, result);
+        cell(row, output, record.error ? 'error' : 'transcript');
+        recordsBody.appendChild(row);
+      }
+    }
+
+    async function loadRecent() {
+      const response = await fetch('/shadow/api/records');
+      if (!response.ok) throw new Error(`Records request failed: HTTP ${response.status}`);
+      const payload = await response.json();
+      render(payload.records);
+    }
+
+    async function streamUpdates() {
+      const response = await fetch('/shadow/events', {
+        headers: { 'Accept': 'text/event-stream' }
+      });
+      if (!response.ok) throw new Error(`Live updates failed: HTTP ${response.status}`);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const item = await reader.read();
+        if (item.done) break;
+        buffer += decoder.decode(item.value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\\n\\n')) !== -1) {
+          const event = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const data = event.split('\\n')
+            .filter(line => line.startsWith('data:'))
+            .map(line => line.slice(5).trimStart())
+            .join('\\n');
+          if (data) render(JSON.parse(data).records);
+        }
+      }
+      throw new Error('Live update stream disconnected');
+    }
+
+    async function start() {
+      try {
+        await loadRecent();
+        connection.textContent = 'Connected - updates arrive automatically.';
+        while (true) {
+          try {
+            await streamUpdates();
+          } catch (error) {
+            connection.textContent = `${error.message}; reconnecting...`;
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          }
+        }
+      } catch (error) {
+        connection.textContent = `${error.message}. Check API_TOKEN and refresh the page.`;
+      }
+    }
+
+    start();
+  </script>
+</body>
+</html>
+"""
+
+
+async def _deepgram_shadow_event_stream(request: Request) -> AsyncIterator[str]:
+    last_revision = None
+    while not await request.is_disconnected():
+        revision, records = _deepgram_shadow_snapshot()
+        if revision != last_revision:
+            payload = json.dumps(
+                {"revision": revision, "records": records},
+                ensure_ascii=False,
+            )
+            yield f"event: records\ndata: {payload}\n\n"
+            last_revision = revision
+        else:
+            yield ": keep-alive\n\n"
+        await asyncio.sleep(1)
+
+
+@app.get("/shadow", response_class=HTMLResponse)
+async def deepgram_shadow_page(
+    _: bool = Depends(verify_deepgram_comparison_access),
+):
+    return HTMLResponse(content=SHADOW_PAGE_HTML)
+
+
+@app.get("/shadow/api/records")
+async def deepgram_shadow_records(
+    _: bool = Depends(verify_deepgram_comparison_access),
+):
+    revision, records = _deepgram_shadow_snapshot()
+    return {
+        "revision": revision,
+        "records": records,
+        "storage": "Worker memory only; records disappear when the worker restarts.",
+    }
+
+
+@app.get("/shadow/events")
+async def deepgram_shadow_events(
+    request: Request,
+    _: bool = Depends(verify_deepgram_comparison_access),
+):
+    return StreamingResponse(
+        _deepgram_shadow_event_stream(request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/")
