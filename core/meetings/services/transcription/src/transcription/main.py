@@ -7,6 +7,9 @@ import io
 import time
 import logging
 import asyncio
+import threading
+import uuid
+import httpx
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -29,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 WORKER_ID = os.getenv("WORKER_ID", "1")
-MODEL_SIZE = os.getenv("MODEL_SIZE", "large-v3-turbo")
+MODEL_SIZE = os.getenv("MODEL_SIZE", "large-v3")
 
 # Device detection: Use environment variable or default to cuda for GPU containers
 # CTranslate2 (used by faster-whisper) will automatically detect and use CUDA if available
@@ -98,6 +101,118 @@ VAD_MAX_SPEECH_DURATION_S = _env_float("VAD_MAX_SPEECH_DURATION_S", 15.0)  # max
 # Temperature fallback chain
 USE_TEMPERATURE_FALLBACK = _env_bool("USE_TEMPERATURE_FALLBACK", False)
 TEMPERATURE_FALLBACK_CHAIN = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+
+# Optional Deepgram shadow transcription. Whisper remains the primary backend.
+DEEPGRAM_ENABLED = _env_bool("DEEPGRAM_ENABLED", False)
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
+DEEPGRAM_MODEL = os.getenv("DEEPGRAM_MODEL", "nova-3").strip()
+DEEPGRAM_LANGUAGE = os.getenv("DEEPGRAM_LANGUAGE", "en").strip()
+DEEPGRAM_TIMEOUT_S = _env_float("DEEPGRAM_TIMEOUT_S", 60.0)
+DEEPGRAM_MAX_IN_FLIGHT = max(1, _env_int("DEEPGRAM_MAX_IN_FLIGHT", 4))
+
+_deepgram_in_flight = 0
+_deepgram_in_flight_lock = threading.Lock()
+_deepgram_tasks: set[asyncio.Task] = set()
+
+
+def _reserve_deepgram_slot() -> bool:
+    global _deepgram_in_flight
+    with _deepgram_in_flight_lock:
+        if _deepgram_in_flight >= DEEPGRAM_MAX_IN_FLIGHT:
+            return False
+        _deepgram_in_flight += 1
+        return True
+
+
+def _release_deepgram_slot() -> None:
+    global _deepgram_in_flight
+    with _deepgram_in_flight_lock:
+        _deepgram_in_flight = max(0, _deepgram_in_flight - 1)
+
+
+async def _run_deepgram_shadow(
+    audio_bytes: bytes,
+    content_type: str,
+    request_id: str,
+    language: Optional[str],
+) -> None:
+    started = time.time()
+    try:
+        params = {
+            "model": DEEPGRAM_MODEL,
+            "smart_format": "true",
+            "utterances": "true",
+            "language": language or DEEPGRAM_LANGUAGE,
+        }
+        headers = {
+            "Authorization": f"Token {DEEPGRAM_API_KEY}",
+            "Content-Type": content_type,
+        }
+
+        async with httpx.AsyncClient(timeout=DEEPGRAM_TIMEOUT_S) as client:
+            response = await client.post(
+                "https://api.deepgram.com/v1/listen",
+                params=params,
+                headers=headers,
+                content=audio_bytes,
+            )
+            response.raise_for_status()
+
+        result = response.json()
+        channels = result.get("results", {}).get("channels", [])
+        alternatives = channels[0].get("alternatives", []) if channels else []
+        transcript = alternatives[0].get("transcript", "") if alternatives else ""
+        utterances = result.get("results", {}).get("utterances", [])
+
+        logger.info(
+            f"[SHADOW][{request_id}] Deepgram completed in "
+            f"{time.time() - started:.2f}s - "
+            f"utterances={len(utterances)}, transcript={transcript!r}"
+        )
+    except httpx.HTTPStatusError as exc:
+        logger.error(
+            f"[SHADOW][{request_id}] Deepgram HTTP {exc.response.status_code}: "
+            f"{exc.response.text[:500]}"
+        )
+    except Exception as exc:
+        logger.error(
+            f"[SHADOW][{request_id}] Deepgram failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+    finally:
+        _release_deepgram_slot()
+
+
+def _schedule_deepgram_shadow(
+    audio_bytes: bytes,
+    content_type: str,
+    request_id: str,
+    language: Optional[str],
+) -> None:
+    if not DEEPGRAM_ENABLED or not DEEPGRAM_API_KEY or not audio_bytes:
+        return
+
+    if not _reserve_deepgram_slot():
+        logger.warning(
+            f"[SHADOW][{request_id}] Deepgram skipped: "
+            f"maximum in-flight requests reached ({DEEPGRAM_MAX_IN_FLIGHT})"
+        )
+        return
+
+    try:
+        task = asyncio.create_task(
+            _run_deepgram_shadow(audio_bytes, content_type, request_id, language)
+        )
+        _deepgram_tasks.add(task)
+        task.add_done_callback(_deepgram_tasks.discard)
+        logger.info(
+            f"[SHADOW][{request_id}] Deepgram copy scheduled "
+            f"({len(audio_bytes)} bytes, content_type={content_type})"
+        )
+    except Exception:
+        _release_deepgram_slot()
+        logger.exception(f"[SHADOW][{request_id}] Could not schedule Deepgram")
+
 
 def _looks_like_silence(segments: List[Dict[str, Any]]) -> bool:
     """Heuristic: treat as silence if all segments look like no-speech."""
@@ -294,6 +409,15 @@ async def startup_event():
     global model
     logger.info(f"Worker {WORKER_ID} starting up...")
     logger.info(f"Device: {DEVICE}, Model: {MODEL_SIZE}, Compute: {COMPUTE_TYPE}")
+    if DEEPGRAM_ENABLED and DEEPGRAM_API_KEY:
+        logger.info(
+            f"Deepgram shadow enabled - model={DEEPGRAM_MODEL}, "
+            f"language={DEEPGRAM_LANGUAGE}, max_in_flight={DEEPGRAM_MAX_IN_FLIGHT}"
+        )
+    elif DEEPGRAM_ENABLED:
+        logger.warning("Deepgram shadow enabled but DEEPGRAM_API_KEY is missing")
+    else:
+        logger.info("Deepgram shadow disabled")
     if DEVICE == "cpu" and _is_cpu_unsafe_model_size(MODEL_SIZE):
         logger.warning(
             f"Worker {WORKER_ID} running {MODEL_SIZE} on CPU - the medium/large model family "
@@ -456,6 +580,14 @@ async def transcribe_audio(
         # Read audio file
         audio_bytes = await file.read()
         logger.info(f"Worker {WORKER_ID} read {len(audio_bytes)} bytes of audio data")
+
+        comparison_id = uuid.uuid4().hex[:10]
+        _schedule_deepgram_shadow(
+            audio_bytes=audio_bytes,
+            content_type=file.content_type or "application/octet-stream",
+            request_id=comparison_id,
+            language=language,
+        )
         
         # Convert to format suitable for faster-whisper
         # Use soundfile to properly decode audio formats (WAV, MP3, etc.)
@@ -616,6 +748,10 @@ async def transcribe_audio(
             best = (full_text, info.language if info else (language or "unknown"), lang_prob, duration, segments)
 
         full_text, detected_language, detected_language_probability, duration, segments = best
+        logger.info(
+            f"[SHADOW][{comparison_id}] Whisper completed - "
+            f"language={detected_language}, transcript={full_text!r}"
+        )
         logger.info(f"Worker {WORKER_ID} transcription completed - language: {detected_language}, language_probability: {detected_language_probability}")
         
         processing_time = time.time() - start_time
