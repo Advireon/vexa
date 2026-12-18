@@ -138,7 +138,8 @@ def template_version(kind: str, uid: str = "") -> str:
 def send(kind: str, to: str, *, uid: str = "", values: Optional[dict] = None,
          subject: Optional[str] = None, body: Optional[str] = None, link: Optional[str] = None,
          in_reply_to: Optional[str] = None, db=None, test: bool = False,
-         is_admin=None, now: Optional[float] = None, sender=None) -> Outcome:
+         is_admin=None, now: Optional[float] = None, sender=None,
+         attachments: Optional[list] = None) -> Outcome:
     """Send one mail of one kind, or record why not.
 
     `subject`/`body` given: the caller composed them (an agent's reply, a report body under its
@@ -148,7 +149,9 @@ def send(kind: str, to: str, *, uid: str = "", values: Optional[dict] = None,
 
     `is_admin(address) -> bool` answers the `admins` switch; `sender` replaces `notify.notify`
     (same signature) — a step module passes its own `notify` so a test that intercepts it there
-    still sees the mail."""
+    still sees the mail.
+
+    `attachments` is a list of `(filename, bytes, mimetype)` carried by the mail as files."""
     k = mailkinds.get(kind)
     now = float(now if now is not None else time.time())
     rules = _rules(uid)
@@ -189,7 +192,8 @@ def send(kind: str, to: str, *, uid: str = "", values: Optional[dict] = None,
         if refused:
             raise emailx.MailSuppressed(to, refused)
         send_one = sender if sender is not None else _notify.notify
-        mid = send_one(to, subject, body, link=link, in_reply_to=in_reply_to)
+        extra = {"attachments": attachments} if attachments else {}
+        mid = send_one(to, subject, body, link=link, in_reply_to=in_reply_to, **extra)
     except emailx.MailSuppressed as e:
         audit(db, kind=kind, version=version, to=to, result=SUPPRESSED, detail=e.why,
               test=test, now=now)

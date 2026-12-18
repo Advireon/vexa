@@ -164,7 +164,7 @@ ONBOARDING_POLL_MAX_S = 15 * 60
 
 
 def mail(kind: str, to: str, subject, body, *, db=None, uid: str = "", link=None,
-         in_reply_to=None, values=None):
+         in_reply_to=None, values=None, attachments=None):
     """EVERY MAIL A STEP SENDS GOES THROUGH HERE — `flows_steps.outbound.send`, the one outbound
     path: the company's `mail.<kind>` switch, the daily cap, the audit row. Returns the Message-ID,
     or None when the kind is off (or admins-only, capped, a test domain on a real relay) — the step
@@ -173,7 +173,7 @@ def mail(kind: str, to: str, subject, body, *, db=None, uid: str = "", link=None
     `notify` is looked up in THIS module at call time, so a test that intercepts
     `production.notify` still sees every mail."""
     out = outbound.send(kind, to, uid=str(uid or ""), subject=subject, body=body, link=link,
-                        in_reply_to=in_reply_to, values=values, db=db,
+                        in_reply_to=in_reply_to, values=values, db=db, attachments=attachments,
                         sender=lambda *a, **k: notify(*a, **k))
     return out.message_id if out.sent else None
 
@@ -977,6 +977,24 @@ def _note_path(ctx, uid, title, meeting_id=None) -> str:
     if recorded:
         return recorded
     return f"kg/entities/meeting/{_meeting_stamp(ctx, uid)}-{_slug(str(title or 'meeting'))}.md"
+
+
+def _transcript_attachment(ctx, row_id=None) -> list:
+    """The meeting's transcript as a `.txt` file for the post-meeting mail to the person who sent
+    the bot: `[(filename, bytes, "text/plain")]`, or `[]` when the transcript could not be read.
+
+    An unreadable transcript never costs the person their mail — the mail goes without the file and
+    the gap is logged as a warning naming the meeting."""
+    uid = str(ctx.refs.get("uid") or "")
+    meeting = row_id or ctx.refs.get("meeting_id")
+    title = _mail_title(ctx)
+    doc = mt.transcript_document(uid, meeting, title=title) if uid and meeting else None
+    if doc is None:
+        logger.warning("post_meeting: transcript of meeting %r unreadable — mailing without the "
+                       ".txt attachment", meeting)
+        return []
+    slug = _re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower()[:60] or "meeting"
+    return [(f"transcript-{slug}-{meeting}.txt", doc.encode("utf-8"), "text/plain")]
 
 
 def _organizer_address(ctx) -> str:
@@ -1953,7 +1971,8 @@ def build(reg: Registry, db) -> None:
                         "reaction_id": str(getattr(ctx, "reaction_id", "") or ""),
                         "minted_by": str(ctx.refs["uid"])})
         mid = mail("minutes", organizer, f"Minutes: {_mail_title(ctx)}", body, link=link, db=db,
-                   uid=str(ctx.refs["uid"]))
+                   uid=str(ctx.refs["uid"]),
+                   attachments=_transcript_attachment(ctx, row_id))
         if mid is None:
             return Done({"skipped": "mail.minutes is off"})
         mx.register_thread(db, mid, ctx.refs["uid"], f"meet-{ctx.refs['meeting_id']}")
@@ -2051,8 +2070,11 @@ def build(reg: Registry, db) -> None:
         # uid} — no `title` — so this is the branch that runs on the deployment least likely to
         # have had one. `_provenance` resolves the same way, through the same one function.
         title = _mail_title(ctx)
+        row = mt.meeting_row(ctx.refs["uid"], ctx.refs.get("meeting_id"), ctx.refs.get("native"))
+        row_id = (row or {}).get("id") if isinstance(row, dict) else None
         mid = mail("recording", organizer, f"Recorded: {title}", body, db=db,
-                   uid=str(ctx.refs["uid"]))
+                   uid=str(ctx.refs["uid"]),
+                   attachments=_transcript_attachment(ctx, row_id))
         if mid is None:
             return Done({"skipped": "mail.recording is off", "degraded": "agent:not_present",
                          "report": None})

@@ -37,7 +37,7 @@ class NotifyPort(Protocol):
     name: str
 
     def send(self, to: str, subject: str, body: str, *, link: Optional[str] = None,
-             in_reply_to: Optional[str] = None) -> str: ...
+             in_reply_to: Optional[str] = None, attachments: Optional[list] = None) -> str: ...
 
 
 def compose(body: str, link: Optional[str]) -> str:
@@ -63,9 +63,10 @@ class SmtpNotifier:
     name = "smtp"
 
     def send(self, to: str, subject: str, body: str, *, link: Optional[str] = None,
-             in_reply_to: Optional[str] = None) -> str:
+             in_reply_to: Optional[str] = None, attachments: Optional[list] = None) -> str:
         from . import emailx as mx
-        return mx.send(to, subject, compose(body, link), in_reply_to=in_reply_to)
+        return mx.send(to, subject, compose(body, link), in_reply_to=in_reply_to,
+                       attachments=attachments)
 
 
 class GraphNotifier:
@@ -81,13 +82,15 @@ class GraphNotifier:
     name = "graph"
 
     def send(self, to: str, subject: str, body: str, *, link: Optional[str] = None,
-             in_reply_to: Optional[str] = None) -> str:
+             in_reply_to: Optional[str] = None, attachments: Optional[list] = None) -> str:
         from . import emailx as mx
         if mx.diverted(to):
             # NOT ON THE ALLOWLIST: never through the tenant's mailbox — the capture double instead.
-            return mx.send(to, subject, compose(body, link), in_reply_to=in_reply_to)
+            return mx.send(to, subject, compose(body, link), in_reply_to=in_reply_to,
+                           attachments=attachments)
         from flows_integrations.graph_client import client
-        return client().send(to, subject, compose(body, link), in_reply_to=in_reply_to)
+        return client().send(to, subject, compose(body, link), in_reply_to=in_reply_to,
+                             attachments=attachments)
 
 
 _CHANNELS = {"smtp": SmtpNotifier, "graph": GraphNotifier}
@@ -133,6 +136,10 @@ def use(port: Optional[NotifyPort]) -> None:
 
 
 def notify(person: str, subject: str, body: str, *, link: Optional[str] = None,
-           in_reply_to: Optional[str] = None) -> str:
-    """Tell one person one thing. Returns the channel's handle for the message sent."""
-    return channel().send(person, subject, body, link=link, in_reply_to=in_reply_to)
+           in_reply_to: Optional[str] = None, attachments: Optional[list] = None) -> str:
+    """Tell one person one thing. Returns the channel's handle for the message sent.
+
+    ``attachments`` is a list of ``(filename, bytes, mimetype)``; it reaches the channel only when
+    there is one, so a channel that carries no files is never handed any."""
+    extra = {"attachments": attachments} if attachments else {}
+    return channel().send(person, subject, body, link=link, in_reply_to=in_reply_to, **extra)

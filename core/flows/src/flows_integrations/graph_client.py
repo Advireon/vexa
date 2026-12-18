@@ -206,13 +206,20 @@ class GraphClient:
             raise RuntimeError(f"graph send {code}: {str(err)[:200]}")
         return (made.get("internetMessageId") or "").strip()
 
-    def send(self, to: str, subject: str, body: str, *, in_reply_to: str | None = None) -> str:
+    def send(self, to: str, subject: str, body: str, *, in_reply_to: str | None = None,
+             attachments: list | None = None) -> str:
         msg = {"subject": subject,
                "body": {"contentType": "Text", "content": body},
                "toRecipients": [{"emailAddress": {"address": to}}]}
         if in_reply_to:
             msg["internetMessageHeaders"] = [{"name": "In-Reply-To", "value": in_reply_to},
                                              {"name": "References", "value": in_reply_to}]
+        if attachments:
+            msg["attachments"] = [{
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": name, "contentType": mimetype,
+                "contentBytes": base64.b64encode(data).decode()}
+                for name, data, mimetype in attachments]
         return self.draft_and_send(msg)
 
     def send_calendar_reply(self, to: str, subject: str, text: str, ics: str) -> str:
