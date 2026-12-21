@@ -19,7 +19,7 @@ import { useFeature } from "../../../platform/features";
 import { writeWorkspaceFile } from "../../../data/workspaceApi";
 import { toast } from "../../../ui-kit/primitives/Toast";
 import { loadDesktop } from "../desktopApi";
-import { askAgent } from "./acts";
+import { askAgent, openDocOnRight } from "./acts";
 import { WORKSPACE_IMAGE_CHANGED } from "../../../platform/identity";
 import { loadAttention } from "./attentionApi";
 import { aimHome } from "./HomeTarget";
@@ -34,6 +34,11 @@ const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 export function seedReadme(name: string, purpose: string): string {
   const what = purpose.trim() || "What this workspace is for, in a sentence or two.";
   return `# ${name.trim()}\n\n${what}\n\n{{status}}\n\n## People\n\n{{members}}\n\n## Coming up\n\n{{upcoming}}\n`;
+}
+
+/** The front page where the live blocks are not drawn (`home2` off): the same page in plain words. */
+export function plainReadme(name: string, purpose: string): string {
+  return `# ${name.trim()}\n\n${purpose.trim() || "What this workspace is for, in a sentence or two."}\n`;
 }
 
 /** The bare domain of what the person typed as a site, or null. */
@@ -92,17 +97,31 @@ export async function draftInvites(slug: string, name: string, emails: string[])
   return true;
 }
 
-export type InviteOutcome = { added: string[]; already: string[]; outside: string[]; failed: string[] };
+/** One invite the server made: what it says happened, and the link when it is the inviter's to pass on. */
+export type MadeInvite = { email: string; said: string; link: string };
+export type InviteOutcome = { added: string[]; already: string[]; outside: string[]; failed: string[]; made: MadeInvite[] };
+
+/** Invite one address through the server's own invite, which mails the fixed template where this
+ *  deployment delivers mail and answers with the link where it does not. No agent turn. */
+async function serverInvite(slug: string, email: string): Promise<MadeInvite | null> {
+  const r = await postJson("/api/workspace/invite", { slug, email, role: "contributor" });
+  if (!r.ok) return null;
+  return { email, said: String(r.data.said ?? `Invited ${email}.`), link: typeof r.data.link === "string" ? r.data.link : "" };
+}
 
 /** INVITE (JTBD-1): somebody who already has an account is ADDED, through the workspace membership
  *  path (they get an in-app notice and the workspace shows on their home). Only an address with no
- *  account gets an email invite, drafted by the agent in the chat. */
-export async function inviteMembers(slug: string, name: string, emails: string[]): Promise<InviteOutcome> {
-  const out: InviteOutcome = { added: [], already: [], outside: [], failed: [] };
+ *  account gets an email invite: drafted by the agent in the chat, or made by the server
+ *  (`byServer`, the layout without `home2`). */
+export async function inviteMembers(slug: string, name: string, emails: string[], opts: { byServer?: boolean } = {}): Promise<InviteOutcome> {
+  const out: InviteOutcome = { added: [], already: [], outside: [], failed: [], made: [] };
   for (const email of emails) {
     const r = await postJson("/api/workspace/members/add", { workspace: slug, person: email, role: "write" });
     if (r.ok) (r.data.already_member ? out.already : out.added).push(email);
-    else if (r.status === 404) out.outside.push(email);
+    else if (r.status === 404 && opts.byServer) {
+      const made = await serverInvite(slug, email);
+      if (made) out.made.push(made); else out.failed.push(email);
+    } else if (r.status === 404) out.outside.push(email);
     else out.failed.push(email);
   }
   if (out.outside.length) await draftInvites(slug, name, out.outside);
@@ -118,8 +137,11 @@ function inviteSentence(r: InviteOutcome, name: string): string {
   return parts.join("; ");
 }
 
-export function NewWorkspaceDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NewWorkspaceDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void;
+  /** it exists now: the host reads its lists of workspaces again */
+  onMade?: (slug: string) => void }) {
   const openOn = useFeature("open_workspaces");
+  const home2 = useFeature("home2");
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [site, setSite] = useState("");
@@ -135,12 +157,18 @@ export function NewWorkspaceDialog({ open, onClose }: { open: boolean; onClose: 
     if (vis === "open") return;
     const slug = await createWorkspace(n, vis);
     if (!slug) { setBusy(false); return; }
-    try { await writeWorkspaceFile("README.md", seedReadme(n, purpose), { slug }); } catch { /* the template README stays */ }
+    try { await writeWorkspaceFile("README.md", (home2 ? seedReadme : plainReadme)(n, purpose), { slug }); } catch { /* the template README stays */ }
     await proposeIdentity(slug, n, siteOf(site));
-    await loadDesktop({ force: true });
-    void loadAttention({ force: true });
-    aimHome(slug);
-    void openWorkspaceView({ slug, name: n });
+    onMade?.(slug);
+    if (home2) {
+      await loadDesktop({ force: true });
+      void loadAttention({ force: true });
+      aimHome(slug);
+      void openWorkspaceView({ slug, name: n });
+    } else {
+      aimHome(slug);
+      openDocOnRight(slug, "README.md", n);
+    }
     setBusy(false);
     if (vis === "private") { toast(`${n} is ready`); close(); return; }
     setMade({ slug, name: n });
@@ -174,22 +202,36 @@ export function NewWorkspaceDialog({ open, onClose }: { open: boolean; onClose: 
 export function InviteDialog({ open, slug, name, onClose }: { open: boolean; slug: string; name: string; onClose: () => void }) {
   const [emails, setEmails] = useState("");
   const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<{ invites: MadeInvite[]; rest: string } | null>(null);
+  const home2 = useFeature("home2");
   const n = emailsOf(emails).length;
-  const close = () => { setEmails(""); setBusy(false); onClose(); };
+  const close = () => { setEmails(""); setBusy(false); setMade(null); onClose(); };
   const invite = async () => {
     const list = emailsOf(emails);
     if (!list.length) return;
     setBusy(true);
-    toast(inviteSentence(await inviteMembers(slug, name, list), name));
+    const out = await inviteMembers(slug, name, list, { byServer: !home2 });
+    // A LINK IS SHOWN, NEVER TOASTED: it is returned once, and the inviter may have to pass it on.
+    if (out.made.length) { setMade({ invites: out.made, rest: inviteSentence(out, name) }); setBusy(false); return; }
+    toast(inviteSentence(out, name));
     close();
   };
+  if (made) return (
+    <Dialog open={open} onClose={close} title={`Invited to ${name}`} footer={<Button variant="primary" onClick={close}>Done</Button>}>
+      {made.invites.map((m) => <div key={m.email} className="vx-nw-field" data-invite-made={m.email}>
+        <span>{m.said}</span>
+        {m.link && <input readOnly value={m.link} aria-label={`Invite link for ${m.email}`} onFocus={(e) => e.currentTarget.select()} />}
+      </div>)}
+      {made.rest && <p className="vx-nw-note">{made.rest}</p>}
+    </Dialog>
+  );
   return (
     <Dialog open={open} onClose={close} title={`Invite to ${name}`} footer={<>
       <Button onClick={close}>Not now</Button>
       <Button variant="primary" disabled={!n || busy} onClick={() => void invite()}>{n > 1 ? `Invite ${n}` : "Invite"}</Button></>}>
       <label className="vx-nw-field"><span>People</span>
         <input autoFocus data-autofocus value={emails} onChange={(e) => setEmails(e.target.value)} placeholder="name@company.com, …" aria-label="People to invite" /></label>
-      <p className="vx-nw-note">People already on Vexa are added now and see it on their home. Anyone else gets an email invite, drafted in your chat for you to send.</p>
+      <p className="vx-nw-note">People already on Vexa are added now and see it on their home. {home2 ? "Anyone else gets an email invite, drafted in your chat for you to send." : "Anyone else gets an invite link for their address."}</p>
     </Dialog>
   );
 }

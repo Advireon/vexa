@@ -18,7 +18,7 @@ import { useChatActive } from "../surfaces/chatActivity";
 import type { Row } from "./chats";
 import { AccountBadge } from "./AccountBadge";
 import { CollapseButton } from "./Collapse";
-import { Check, ChevronDown, ChevronRight, Compass, FolderInput, FolderPlus, Hash, Lock, Mic, MoreHorizontal, PanelLeft, Phone, Plus, Trash2, UserPlus, Users, X } from "lucide-react";
+import { Boxes, Check, ChevronDown, ChevronRight, Compass, FolderInput, FolderPlus, Hash, Lock, Mic, MoreHorizontal, PanelLeft, Phone, Plus, Trash2, UserPlus, Users, X } from "lucide-react";
 import { roomOf } from "../surfaces/roomState";
 import { WorkspaceMark } from "./rooms/WorkspaceMark";
 import { displayLabel } from "./chats";
@@ -188,7 +188,7 @@ export function Rail(p: {
   onHome?: () => void;
   /** shell2: a nav row was used inside the drawer (the drawer closes) */
   onNavigate?: () => void;
-  /** home2: the + New menu's New workspace */
+  /** New workspace: in the + New menu (home2), a header button otherwise; absent for the admin account */
   onNewWorkspace?: () => void;
   onFolderRename?: (id: string, name: string) => void;
   onFolderDelete?: (id: string) => void;
@@ -651,6 +651,7 @@ export function Rail(p: {
         {p.onFolderCreate && !home2 && <IconButton label="New folder" onClick={() => setNaming({ id: null, name: "" })}><FolderPlus size={16} strokeWidth={1.75} /></IconButton>}
         {p.onBrowseRooms && <IconButton label="Browse open rooms" data-rail-act="browse-rooms" onClick={p.onBrowseRooms}><Compass size={16} strokeWidth={1.75} /></IconButton>}
         {p.onNewRoom && <IconButton label="New room" data-rail-act="new-room" onClick={p.onNewRoom}><Hash size={16} strokeWidth={1.75} /></IconButton>}
+        {p.onNewWorkspace && <IconButton label="New workspace" data-rail-act="new-workspace" onClick={p.onNewWorkspace}><Boxes size={16} strokeWidth={1.75} /></IconButton>}
         <IconButton label="New chat" title={`New chat (${shortcutLabel(RAIL_SHORTCUTS.newChat)})`} aria-keyshortcuts={shortcutAria(RAIL_SHORTCUTS.newChat)} onClick={p.onNewChat}><Plus size={16} strokeWidth={1.75} /></IconButton>
         {p.onCollapse && <CollapseButton side="left" onClick={p.onCollapse} label={p.collapseLabel} />}
       </div>)}

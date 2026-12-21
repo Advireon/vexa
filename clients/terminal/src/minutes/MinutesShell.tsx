@@ -50,6 +50,7 @@ import { workspaceLabel } from "../ui-kit/wsLinks";
 import { RoomHeader } from "./rooms/RoomHeader";
 import { MessageActionsHost } from "./readme/ObjectActions";
 import { BrowseRoomsDialog, NewRoomDialog } from "./rooms/RoomDialogs";
+import { NewWorkspaceDialog } from "./desktop/home2/NewWorkspace";
 import { leaveRoom } from "../surfaces/roomsApi";
 import { refreshRoom, useRoom } from "../surfaces/roomState";
 import { Face, thinkOf, rememberThink } from "./rooms/Face";
@@ -2365,6 +2366,7 @@ export function MinutesShell() {
   // Nothing hangs on it being right — the server confines the admin account and refuses everybody
   // else's `_global` writes either way — so it is a probe, not a gate.
   const [isAdminAccount, setIsAdminAccount] = useState(false);
+  const [makingWorkspace, setMakingWorkspace] = useState(false);
   useEffect(() => {
     let active = true;
     void fetch("/api/auth/me", { cache: "no-store" })
@@ -2486,7 +2488,8 @@ export function MinutesShell() {
         if (shell2) { closeCentre(); window.setTimeout(() => aimHome(HOME_PERSONAL), 0); }
       } : undefined}
       onNavigate={inDrawer ? () => shell.closeOverlays() : undefined}
-      onNewWorkspace={home2 ? () => { if (inDrawer) shell.closeOverlays(); goHome(); window.setTimeout(() => window.dispatchEvent(new CustomEvent(ASK_CHAT_EVENT, { detail: { prompt: NEW_WORKSPACE_KICK, display: "Set up a new workspace" } })), 80); } : undefined}
+      onNewWorkspace={home2 ? () => { if (inDrawer) shell.closeOverlays(); goHome(); window.setTimeout(() => window.dispatchEvent(new CustomEvent(ASK_CHAT_EVENT, { detail: { prompt: NEW_WORKSPACE_KICK, display: "Set up a new workspace" } })), 80); }
+        : isAdminAccount ? undefined : () => { if (inDrawer) shell.closeOverlays(); setMakingWorkspace(true); }}
       onNewChat={() => { if (inDrawer) shell.closeOverlays(); startDraft(); }} onDeleteChat={(id, o) => void deleteChat(id, o)} onMove={reorder}
       onDeleteChats={(ids) => void (async () => { for (const id of ids) await deleteChat(id, { retireRoutine: false }); })()}
       onShareChats={(rs, email) => void (async () => {
@@ -2645,6 +2648,8 @@ export function MinutesShell() {
         }}
         onAttachRepo={(id) => setAttachTo({ id })}
         onFolderPicked={(folder) => requestFolderImport({ kind: "folder", folder, into: null })} />}
+      {makingWorkspace && <NewWorkspaceDialog open onClose={() => setMakingWorkspace(false)}
+        onMade={() => { void listWritableWorkspaces().then(setWritable).catch(() => undefined); void listSharedMemberships().then(setMemberships).catch(() => undefined); }} />}
       {roomDialog?.kind === "browse" && <BrowseRoomsDialog workspaces={roomWorkspaces} onClose={() => setRoomDialog(null)} onOpen={openRoomSession} />}
       {(roomDialog?.kind === "new" || roomDialog?.kind === "take") && <NewRoomDialog workspaces={roomWorkspaces} initialWorkspace={roomDialog.workspace}
         initialName={roomDialog.name ?? ""} from={roomDialog.kind === "take" ? { label: roomDialog.from ?? "" } : undefined}

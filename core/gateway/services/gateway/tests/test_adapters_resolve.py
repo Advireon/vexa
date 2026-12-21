@@ -53,6 +53,19 @@ def test_build_wires_a_dedicated_unbounded_read_stream_client():
     assert downstream._client.timeout.read is not None, "the buffered leg keeps its read deadline"
 
 
+def test_a_connection_the_service_would_close_is_never_reused():
+    """Every service behind this edge (uvicorn) closes an idle connection after 5 s, and a request
+    racing that close fails with a ReadError (→ a 503 from a healthy admin-api). So each pool drops
+    its idle connections first."""
+    import inspect
+
+    uvicorn = pytest.importorskip("uvicorn")
+    server_side = inspect.signature(uvicorn.run).parameters["timeout_keep_alive"].default
+    authorizer, downstream = build_auth_and_downstream(ADMIN, "http://meeting-api:8080")
+    for client in (authorizer._client, downstream._client, downstream._stream_client):
+        assert client._transport._pool._keepalive_expiry < server_side
+
+
 def test_downstream_client_defaults_to_one_client_when_no_stream_client_given():
     """The adapter stays constructible with a single client (the conformance/unit wiring)."""
     client = httpx.AsyncClient()

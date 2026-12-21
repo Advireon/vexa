@@ -208,6 +208,12 @@ def load_signing_key(path: str):
 #: budget for the credential broker 25 s, the broker's call to a connected service 12 s.
 FORWARD_TIMEOUT_S = 30.0
 
+#: How long an idle pooled connection is kept for reuse (seconds). It must stay BELOW the services'
+#: own keep-alive (uvicorn: 5 s): the side that closes first must be this one, or a request sent on a
+#: connection the service is closing fails with a ReadError and a healthy service reads as a 503.
+KEEPALIVE_EXPIRY_S = 3.0
+
+
 def build_auth_and_downstream(admin_api_url: str, meeting_api_url: str, *, identity_key=None):
     """#495: build the authorizer + downstream over TWO httpx clients with SEPARATE connection
     pools, and return ``(authorizer, downstream)``. This is the load-bearing decision the whole fix
@@ -229,15 +235,18 @@ def build_auth_and_downstream(admin_api_url: str, meeting_api_url: str, *, ident
 
     forward_client = httpx.AsyncClient(
         timeout=FORWARD_TIMEOUT_S,
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20,
+                            keepalive_expiry=KEEPALIVE_EXPIRY_S),
     )
     auth_client = httpx.AsyncClient(
         timeout=5.0,
-        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
+        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20,
+                            keepalive_expiry=KEEPALIVE_EXPIRY_S),
     )
     stream_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0),
-        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20,
+                            keepalive_expiry=KEEPALIVE_EXPIRY_S),
     )
     authorizer = AdminApiAuthorizer(auth_client, admin_api_url, meeting_api_url, identity_key=identity_key)
     downstream = HttpxDownstreamClient(forward_client, stream_client=stream_client)

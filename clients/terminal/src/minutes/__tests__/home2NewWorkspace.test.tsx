@@ -119,6 +119,39 @@ describe("New workspace", () => {
   });
 });
 
+describe("New workspace in the default layout (home2 off)", () => {
+  beforeEach(() => setFeatureOverride({ home2: false, open_workspaces: false }));
+
+  it("shared: a plain README, the desktop untouched, and an address with no account is invited by the server", async () => {
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (String(url) !== "/api/workspace/invite") return answer(url, init);
+      const body = JSON.parse(String(init?.body));
+      calls.push({ url: String(url), method: "POST", body });
+      return Promise.resolve(new Response(JSON.stringify({ invited: true, said: `Invited ${body.email}.`, link: "https://app.example.test/join?i=tok" }), { status: 200 }));
+    }));
+    const aim = heard(HOME_TARGET_EVENT);
+    const ask = heard(ASK_CHAT_EVENT);
+    const made = vi.fn();
+    render(<NewWorkspaceDialog open onClose={() => {}} onMade={made} />);
+    type("Name", "Kestrel pilot");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Invite to Kestrel pilot");
+    expect(made).toHaveBeenCalledWith("kestrel-1a2b");
+    expect(aim.got).toEqual([{ workspace: "kestrel-1a2b" }]);
+    const readme = calls.find((c) => c.url.startsWith("/api/workspace/file") && c.method === "PUT");
+    expect(String((readme?.body as { content: string }).content)).not.toContain("{{");
+    expect(calls.some((c) => c.url.startsWith("/api/desktop"))).toBe(false);
+    type("People to invite", "ruth@kestrel.example");
+    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+    const link = (await screen.findByLabelText("Invite link for ruth@kestrel.example")) as HTMLInputElement;
+    expect(link.value).toBe("https://app.example.test/join?i=tok");
+    expect(calls.find((c) => c.url === "/api/workspace/invite")?.body).toEqual({ slug: "kestrel-1a2b", email: "ruth@kestrel.example", role: "contributor" });
+    expect(ask.got).toEqual([]);                                      // no agent turn anywhere
+    aim.off(); ask.off();
+  });
+});
+
 describe("the proposed identity on the new card", () => {
   const tile: WorkspaceItem = { kind: "workspace", ref: "workspace:kestrel-1a2b", workspace_kind: "shared", slug: "kestrel-1a2b", id: "kestrel-1a2b",
     name: "Kestrel pilot", access: "owner", write: true, members: [], last_activity: null, last_call: null, live_call: null };
