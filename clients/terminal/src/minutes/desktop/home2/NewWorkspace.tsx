@@ -199,7 +199,9 @@ export function NewWorkspaceDialog({ open, onClose, onMade }: { open: boolean; o
 }
 
 /** Invite people to a shared workspace: accounts are added in-app; other addresses get a drafted email. */
-export function InviteDialog({ open, slug, name, onClose }: { open: boolean; slug: string; name: string; onClose: () => void }) {
+export function InviteDialog({ open, slug, name, onClose, onInvited }: { open: boolean; slug: string; name: string; onClose: () => void;
+  /** the roster may have changed: the host reads it again */
+  onInvited?: () => void }) {
   const [emails, setEmails] = useState("");
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ invites: MadeInvite[]; rest: string } | null>(null);
@@ -211,6 +213,7 @@ export function InviteDialog({ open, slug, name, onClose }: { open: boolean; slu
     if (!list.length) return;
     setBusy(true);
     const out = await inviteMembers(slug, name, list, { byServer: !home2 });
+    onInvited?.();
     // A LINK IS SHOWN, NEVER TOASTED: it is returned once, and the inviter may have to pass it on.
     if (out.made.length) { setMade({ invites: out.made, rest: inviteSentence(out, name) }); setBusy(false); return; }
     toast(inviteSentence(out, name));

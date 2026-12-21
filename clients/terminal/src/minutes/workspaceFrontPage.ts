@@ -423,7 +423,7 @@ export function stripActs(f: {
   // Connections — never "Connect a repo" or "Sync" on a workspace's page.
   // A DESK HAS NO MEMBERS to add — it is one person's, and the sentence above says so.
   return f.kind === "desk" || f.kind === "private" ? [history] : [
-    { id: "member", label: "Add a member", why: "Ask the chat who should join, and in which role" },
+    { id: "member", label: "Add users", why: "Add people to this workspace by email address" },
     history,
   ];
 }
