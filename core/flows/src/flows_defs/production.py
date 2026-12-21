@@ -29,7 +29,7 @@ asked, rather than into an email thread that chases them.
                           now" is a queue item rather than a `/bots/status` read at the edge
 
 THE AGENT-ONLY FLOWS LIVE IN `production_agent.py` (2026-09-03) — `meeting_prep`, `email_chat`,
-`desk_setup`, `desk_claim`, `workspace_invite`. They are a conversation with an agent and two cards on a desk, so in a
+`desk_setup`, `desk_claim`. They are a conversation with an agent and two cards on a desk, so in a
 deployment with no agent domain there is nothing for them to degrade TO: two of them react to
 events only agent-api publishes, and the other two would exist to write a queue row saying "there
 is no agent here", per subject, forever. The three flows above DO degrade — an invite is still
@@ -113,7 +113,7 @@ CLAIM_PROPOSED = EventType("claim.proposed")
 #: address that is EXTERNAL to this instance: somebody who already has an account here is handed
 #: the link in the chat instead, so the mail leg never has to decide that and never mails a person
 #: who is already looking at the answer. The reaction is the mail carrier and nothing else — see
-#: `production_agent.mail_workspace_invite` for why the leg lives on this side at all.
+#: `mail_workspace_invite`, registered in every profile.
 WORKSPACE_INVITED = EventType("workspace.invited")
 #: PUBLISHED BY THE AGENT DOMAIN (`control_plane/routine_refusals.py`): a scheduled routine was
 #: switched off because its runs kept being refused the same way. One card per pause.
@@ -1196,10 +1196,9 @@ def _register_agent_flows(reg: Registry, db) -> None:
     var, no new mechanism: one predicate decides both whether a step's body is entered and whether
     a whole flow exists.
 
-    IT IS A REGISTRATION CONDITIONAL, NOT A SECOND `not_present`. The five flows behind it —
-    `meeting_prep`, `email_chat`, `desk_setup`, `desk_claim`, `workspace_invite` — are
-    conversations with an agent, cards on a desk, and one mail carried for a fact only agent-api
-    publishes. There is nothing for them to degrade TO: a `no-agents` deployment has no desk
+    IT IS A REGISTRATION CONDITIONAL, NOT A SECOND `not_present`. The flows behind it —
+    `meeting_prep`, `email_chat`, `desk_setup`, `desk_claim` among them — are
+    conversations with an agent and cards on a desk. There is nothing for them to degrade TO: a `no-agents` deployment has no desk
     to hold a card and no agent to answer a mail, and two of the four react to events only agent-api
     publishes, so they would never arrive there anyway. A flow that exists only to answer
     `agent:not_present` is a queue row that says nothing, per subject, forever.
@@ -3221,6 +3220,118 @@ def build(reg: Registry, db) -> None:
                          "meeting_id": meeting_id})
         return Done({"message_id": mid, "to": to, "meeting_id": meeting_id}, provider_ref=mid)
 
+    # NO `needs=`. This step reaches no domain: it renders a template and posts ONE notification,
+    # and the notify port is a mailbox, which every profile has. It is the same shape as the other
+    # mail-only steps (`email_reply` above, `ack_by_email` next door) and it is declared the same
+    # way — by declaring nothing.
+    @reg.step
+    def mail_workspace_invite(ctx: StepCtx):
+        """Carry one membership invite to somebody who is NOT on this instance.
+
+        IT IS REGISTERED IN EVERY PROFILE, like `mail_meeting_share` and for the same reason: it
+        reaches no domain. Its producer is agent-api, which publishes to flows whether or not flows
+        is pointed back at it (`VEXA_FLOWS_AGENT_API_URL`), so gating the mail on that key would
+        drop invites the inviter was told were mailed.
+
+        IT ONLY EVER CARRIES AN OUTWARD ONE. agent-api publishes this fact only for an address
+        that is EXTERNAL to this instance; a person who already has an account here is handed the
+        link in the chat that invited them, which is faster, needs no mailbox, and cannot be lost
+        to a spam folder. So this step never has to ask whether the recipient is one of ours, and
+        must never grow that question — the answer lives at the producer, where the account lookup
+        already happened.
+
+        Reads: refs.{email, link, uid, workspace, workspace_name?, role?, role_sentence?, inviter?}
+        Effect: one notification · Result: {message_id, to, workspace}."""
+        # NO POLICY GATE, AND THAT IS A DECISION, NOT AN OVERSIGHT (Vexa-ai/vexa#1632).
+        #
+        # `prepare_meeting` consults `prep_and_invite_mail` before it sends. This step
+        # deliberately does not, and the reason is in that rule's own text: it governs *"the prep
+        # note before a meeting, and the line that tells an organiser how to put Vexa in a meeting
+        # of their own"*, and `POLICIES.md`'s enforcement table maps it to exactly one step
+        # (`emit_prep`). It is a switch over mail WE decide to send about a meeting — a fan-out an
+        # admin may not want their fifty-person rooms to produce. This mail is the opposite kind of
+        # thing: a person opened a chat, was asked for an address and a role, read one sentence
+        # back and said yes. There is no rule in `_global/POLICIES.md` about membership mail, and
+        # borrowing one written for a fan-out would silently repurpose it.
+        #
+        # Swallowing this send would make the product lie. The agent has already told the inviter
+        # the invitation went out; a policy that drops the mail underneath that sentence leaves one
+        # person believing they invited somebody and the other never hearing from us, with nothing
+        # anywhere saying which. If a deployment ever does want to refuse membership mail, that is
+        # a NEW rule with its own name and its own paragraph about what it costs — and the honest
+        # place to enforce it is at the invite itself, where the person is present to be told no.
+        #
+        # There is no per-person `setting()` here either, for a plainer reason: the settings this
+        # engine reads are the RECIPIENT's, and by construction the recipient has no account on
+        # this instance to hold one.
+        to = str(ctx.refs.get("email") or "").strip()
+        link = str(ctx.refs.get("link") or "").strip()
+        workspace = str(ctx.refs.get("workspace") or "").strip()
+        # TYPED AND TERMINAL, like every other refusal in this module. Not retryable because the
+        # refs are frozen at admission: a retry would ask the same unanswerable question of the
+        # same frozen row, every ten minutes, forever. Two refs and not five, because these two are
+        # the only ones without which the mail cannot do its job — a mail with no address goes
+        # nowhere, and a mail with no link asks somebody to do nothing. A missing role or inviter
+        # makes a worse mail; a missing link makes a mail that is not one.
+        if not to or not link:
+            raise StepError(
+                f"cannot mail the invite to workspace {workspace or '<unnamed>'}: refs carry "
+                f"{'no address' if not to else 'an address'} and "
+                f"{'no link' if not link else 'a link'} — an invite mail without both is a mail "
+                f"that asks somebody to do nothing.", retryable=False)
+        # THE COMPANY LAYER IS READ THROUGH THE INVITER, and it has to be: `{{company}}` and
+        # `{{visibility}}` come from `_global`, which is reached by a uid this instance knows, and
+        # the recipient is by construction not one of those. `uid` is the INVITER for exactly this
+        # reason — they are the person this deployment can look a setting up for.
+        uid = str(ctx.refs.get("uid") or "")
+        # ONLY THE REFS THAT ARE THERE. `mailtext.render` leaves an unknown `{{token}}` STANDING
+        # rather than blanking it, on purpose — a visible `{{role}}` in a test inbox is a bug
+        # report and a silently empty sentence is not — so a producer that drops a ref is loud
+        # instead of shipping "invited you as a : ." The two that must not travel:
+        #   `workspace` — the SLUG. `render` already fills `{{workspace}}` with the product's word
+        #     for a person's own space ("desk"); passing the slug under that name would overwrite
+        #     it for this one template and quietly mean two different things in two mails.
+        #   `link` — a template never writes a URL (`behavior/mail/README.md`): a link a template
+        #     could write is a link anyone who can edit a file can point anywhere.
+        values = {k: ctx.refs[k] for k in ("inviter", "role", "role_sentence")
+                  if str(ctx.refs.get(k) or "").strip()}
+        # The display name, falling back to the slug — which is a name, just a worse one. agent-api
+        # already sends the slug when there is no display name; this is the belt for a producer
+        # that forgets, and it is a fallback rather than a token left standing because a mail whose
+        # subject line has a hole in it is not deliverable prose.
+        values["workspace_name"] = str(ctx.refs.get("workspace_name") or workspace)
+        # WHERE, in two names and no more (PRD 0.13.4 S2): the room, when the invite names one, "in"
+        # the workspace. Never a message: the refs carry no field that could hold one, and only the
+        # declared names above are read, so a producer that added one would not reach the mail.
+        room = str(ctx.refs.get("room") or "").strip()
+        values["room"] = room
+        values["place"] = f"{room} in {values['workspace_name']}" if room else values["workspace_name"]
+        subject, body = mailtext.render("workspace-invite", uid, values)
+        if not subject:
+            # `mailtext._split` answers "" when a template lost its `subject:` line and says the
+            # caller must supply one — an empty subject reads as spam. Same fallback and same
+            # warning as `email_attendees`, because somebody editing the live file is the only way
+            # to get here and they should be able to find out.
+            logger.warning("the workspace-invite template carries no `subject:` line — falling "
+                           "back to the workspace name")
+            subject = f"You have been invited to {values['workspace_name']}"
+        # THE LINK TRAVELS AS THE PORT'S ARGUMENT, never inside the body. `notify.compose` puts it
+        # last and on its own paragraph because a URL buried mid-paragraph is a URL nobody clicks,
+        # and a step that hands over a URL should not also decide its typography.
+        mid = mail("workspace-invite", to, subject, body, link=link, db=db, uid=uid)
+        if mid is None:
+            return Done({"skipped": "mail.workspace-invite is off", "to": to,
+                         "workspace": workspace})
+        # NO `register_thread`, and this is the deliberate half of the decision rather than the
+        # forgotten half. That row exists to route a REPLY into an ongoing conversation, by thread,
+        # for the subject who owns it (`flows_integrations/mailbox.py`) — and there is no such
+        # subject here. The recipient has no account on this instance, which is the precondition
+        # for this fact being published at all; the only uid on the fact is the INVITER's, and a
+        # row keyed to them would be one the intake refuses anyway, since a reply from anybody but
+        # that subject is `THREAD_MISMATCH` and quarantined. It would be a row whose only possible
+        # outcome is a quarantine entry. This mail also expects no reply: its answer is the click.
+        return Done({"message_id": mid, "to": to, "workspace": workspace}, provider_ref=mid)
+
     s = reg.steps
     # VERSION 2 — `spawn_onboardings` removed (decision 29). VERSION 3 — `emit_started` added after
     # `dispatch_bot` (PRD decision 42.2). The version bump is the whole mechanism: `match()` is
@@ -3260,6 +3371,10 @@ def build(reg: Registry, db) -> None:
     # THE SHARE MAIL. One step, one effect, no queue row: it tells a person, it waits for nobody.
     reg.flow(name="meeting_share", version=1, on=SHARED,
              steps=[s["mail_meeting_share"]])
+    # THE WORKSPACE INVITE'S MAIL, the same shape. Here and not in `production_agent.py`: agent-api
+    # publishes the fact even where flows has no `VEXA_FLOWS_AGENT_API_URL`.
+    reg.flow(name="workspace_invite", version=1, on=WORKSPACE_INVITED,
+             steps=[s["mail_workspace_invite"]])
     # THE SINK (PRD 40.9 open-decision 8). One step, `Done` on its first tick, no effect — see
     # `record_friction`'s own docstring for why this exists at all. Reaches no domain, so it is
     # registered here rather than in `production_agent.py`: friction is reportable with or without
@@ -3303,7 +3418,7 @@ def build(reg: Registry, db) -> None:
                  steps=[reg.steps["deliver_message"]])
 
     # ── the agent-only half ───────────────────────────────────────────────────
-    # `meeting_prep`, `email_chat`, `desk_setup`, `desk_claim` and `workspace_invite` are
+    # `meeting_prep`, `email_chat`, `desk_setup`, `desk_claim` and the other agent cards are
     # registered by `flows_defs/production_agent.py`, and ONLY where the agent domain is deployed. The call is
     # last on purpose: those flows read this module's helpers and event types, so this one must be
     # fully built before it hands the registry over. See `_register_agent_flows` for the signal.

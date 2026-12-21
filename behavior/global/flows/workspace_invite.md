@@ -41,13 +41,12 @@ Read-only, and the same bytes the image runs. It is here because the founder ask
 def mail_workspace_invite(ctx: StepCtx):
     """Carry one membership invite to somebody who is NOT on this instance.
 
-    THE FLOW LIVES IN THIS MODULE FOR `desk_setup`'s REASON, NOT FOR THIS STEP'S. The step
-    itself would run anywhere — see the `needs=` note above. What is agent-shaped is the
-    PRODUCER: `workspace.invited` comes off the control plane that mints the invite, so in a
-    deployment with no agent domain the fact is never published and a flow registered for it
-    would sit in the registry doing nothing, in every such deployment, forever.
+    IT IS REGISTERED IN EVERY PROFILE, like `mail_meeting_share` and for the same reason: it
+    reaches no domain. Its producer is agent-api, which publishes to flows whether or not flows
+    is pointed back at it (`VEXA_FLOWS_AGENT_API_URL`), so gating the mail on that key would
+    drop invites the inviter was told were mailed.
 
-    AND IT ONLY EVER CARRIES AN OUTWARD ONE. agent-api publishes this fact only for an address
+    IT ONLY EVER CARRIES AN OUTWARD ONE. agent-api publishes this fact only for an address
     that is EXTERNAL to this instance; a person who already has an account here is handed the
     link in the chat that invited them, which is faster, needs no mailbox, and cannot be lost
     to a spam folder. So this step never has to ask whether the recipient is one of ours, and
@@ -58,7 +57,7 @@ def mail_workspace_invite(ctx: StepCtx):
     Effect: one notification · Result: {message_id, to, workspace}."""
     # NO POLICY GATE, AND THAT IS A DECISION, NOT AN OVERSIGHT (Vexa-ai/vexa#1632).
     #
-    # `prepare_meeting` two steps up consults `prep_and_invite_mail` before it sends. This step
+    # `prepare_meeting` consults `prep_and_invite_mail` before it sends. This step
     # deliberately does not, and the reason is in that rule's own text: it governs *"the prep
     # note before a meeting, and the line that tells an organiser how to put Vexa in a meeting
     # of their own"*, and `POLICIES.md`'s enforcement table maps it to exactly one step
@@ -120,7 +119,7 @@ def mail_workspace_invite(ctx: StepCtx):
     room = str(ctx.refs.get("room") or "").strip()
     values["room"] = room
     values["place"] = f"{room} in {values['workspace_name']}" if room else values["workspace_name"]
-    subject, body = p.mailtext.render("workspace-invite", uid, values)
+    subject, body = mailtext.render("workspace-invite", uid, values)
     if not subject:
         # `mailtext._split` answers "" when a template lost its `subject:` line and says the
         # caller must supply one — an empty subject reads as spam. Same fallback and same
@@ -132,7 +131,7 @@ def mail_workspace_invite(ctx: StepCtx):
     # THE LINK TRAVELS AS THE PORT'S ARGUMENT, never inside the body. `notify.compose` puts it
     # last and on its own paragraph because a URL buried mid-paragraph is a URL nobody clicks,
     # and a step that hands over a URL should not also decide its typography.
-    mid = p.mail("workspace-invite", to, subject, body, link=link, db=db, uid=uid)
+    mid = mail("workspace-invite", to, subject, body, link=link, db=db, uid=uid)
     if mid is None:
         return Done({"skipped": "mail.workspace-invite is off", "to": to,
                      "workspace": workspace})

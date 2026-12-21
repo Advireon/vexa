@@ -37,7 +37,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import agent_half  # noqa: E402
 import flows_defs.production as production  # noqa: E402
 import flows_steps.mailtext as mailtext  # noqa: E402
 import flows_steps.notify as notify_mod  # noqa: E402
@@ -46,8 +45,6 @@ from flows import Done, FakeClock, Reaction, Registry, StepCtx, StepError, admit
 from sqlite_double import SqliteDB  # noqa: E402
 
 from test_link_loop import FakeChannel, _StubDB  # noqa: E402
-
-pytestmark = agent_half.required
 
 #: The fact agent-api publishes, refs and all. `uid` is the INVITER's subject — the person this
 #: deployment can look a setting up for — and `email` is the invitee's, who by construction has no
@@ -124,10 +121,21 @@ def test_the_flow_is_registered_on_workspace_invited_and_is_the_only_one(monkeyp
 def test_the_step_reaches_no_domain_and_says_so_by_declaring_nothing(monkeypatch):
     """It renders a template and posts one notification. `needs=("agent",)` here would be a lie
     that the engine acts on: it would answer `agent:not_present` and skip a mail the mailbox could
-    have carried. What is agent-shaped is the PRODUCER, and that is expressed by which module
-    registers the flow, not by what the step declares."""
+    have carried. """
     reg, _ = _rig(monkeypatch)
     assert reg.needs("mail_workspace_invite") == frozenset()
+
+
+def test_the_invite_is_mailed_where_flows_has_no_agent_domain(monkeypatch):
+    """Compose's default: agent-api runs and publishes the invite, `VEXA_FLOWS_AGENT_API_URL` is
+    empty. The inviter is told it was mailed, so a flow must be there to mail it."""
+    monkeypatch.setattr(production._common, "AGENT_API", "", raising=False)
+    assert production._common.domain_present("agent") is False
+    reg, ch = _rig(monkeypatch)
+    assert "email_chat" not in {f.name for fs in reg.by_event.values() for f in fs}
+    assert [f.name for f in reg.by_event[production.WORKSPACE_INVITED.name]] == ["workspace_invite"]
+    out = reg.steps["mail_workspace_invite"](_ctx(dict(REFS)))
+    assert isinstance(out, Done) and out.result.get("to") == REFS["email"]
 
 
 def test_the_step_runs_to_done_and_names_what_it_sent(monkeypatch):

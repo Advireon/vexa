@@ -135,7 +135,7 @@ DEFAULTS: dict[str, str] = {
         "\n"
         "{{visibility}}\n"
     ),
-    # THE MEMBERSHIP INVITE (Vexa-ai/vexa#1632). Sent by `production_agent.mail_workspace_invite`
+    # THE MEMBERSHIP INVITE (Vexa-ai/vexa#1632). Sent by `production.mail_workspace_invite`
     # to an address that is EXTERNAL to this instance -- somebody with an account here is handed
     # the link in the chat instead -- so this is the SECOND stranger-facing template, and for a
     # person invited before they have ever met us it is the whole introduction, exactly as

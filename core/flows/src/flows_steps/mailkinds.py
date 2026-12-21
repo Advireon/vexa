@@ -75,7 +75,7 @@ KINDS: dict[str, Kind] = {k.name: k for k in (
          {"inviter": "Anna Example", "workspace_name": "Sales desk", "place": "#launch in Sales desk",
           "room": "#launch", "role": "member",
           "role_sentence": "Members read and write the workspace's pages."},
-         "flows production_agent.mail_workspace_invite (workspace.invited)", link=True),
+         "flows production.mail_workspace_invite (workspace.invited)", link=True),
     Kind("workspace-joined", "Someone joined via your invite link", "invite", ON, "workspace-joined",
          {"joiner": "who joined (name, else address)", "workspace_name": "the workspace's name"},
          {"joiner": "Anna Example", "workspace_name": "Sales desk"},
