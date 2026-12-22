@@ -1255,7 +1255,7 @@ class OpenAIAgentHarness:
 
     def __init__(self, *, base_url: Optional[str] = None, api_key: Optional[str] = None,
                  model: Optional[str] = None, extra_body: Optional[dict] = None,
-                 timeout: float = 300.0, transport: Optional[httpx.BaseTransport] = None,
+                 timeout: float = 900.0, transport: Optional[httpx.BaseTransport] = None,
                  mcp_http_client: Optional[httpx.Client] = None,
                  web_transport: Optional[httpx.BaseTransport] = None) -> None:
         self._base = (base_url or os.environ.get("VEXA_LLM_BASE_URL")

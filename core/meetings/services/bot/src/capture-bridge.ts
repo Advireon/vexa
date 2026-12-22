@@ -810,7 +810,11 @@ export async function startCaptureBridge(
   const { sink: onObservation, crossed: obsBridgeCrossed } = makeObservationSink(
     lane, telemetry, undefined,
     mixed ? (name, tMs) => pipeline.recordRosterName?.(name, tMs) : undefined,
-    mixed ? (named, participants, tMs) => pipeline.recordRosterCoverage?.(named, participants, tMs) : undefined,
+    (named, participants, tMs) => {
+      // Who is still in the room decides when the bot leaves it, as well as who a track can be.
+      activity?.observeRoster?.(named, participants);
+      if (mixed) pipeline.recordRosterCoverage?.(named, participants, tMs);
+    },
   );
   // C1: the four hint hops on one periodic, cumulative counter line —
   // page-emitted lives in the page console ([TeamsSpeakers]/[JitsiSpeakers] logs);

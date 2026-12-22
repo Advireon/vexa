@@ -2,6 +2,10 @@
 import type { AlonenessSource } from './ports.js';
 
 export const DEFAULT_ALONE_SILENCE_WINDOW_MS = 10 * 60 * 1000;
+/** How long a room whose roster has emptied stays quiet before the bot leaves it — the
+ *  invocation.v1 `everyoneLeftTimeout` default. Shorter than the silence window because it needs
+ *  two agreeing facts (nobody listed AND nobody heard), where silence alone is only one. */
+export const DEFAULT_EMPTY_ROOM_WINDOW_MS = 2 * 60 * 1000;
 export const DEFAULT_ALONENESS_POLL_MS = 1_500;
 /** Presence floor for a DELIVERED remote frame — deliberately 0 (arrival is the signal).
  *
@@ -44,6 +48,11 @@ export interface RemoteAudioActivitySnapshot {
    *  remote track legitimately flaps `muted` between talk spurts (DTX): a bot must not conclude the
    *  room emptied because it sampled the gap. */
   streamsPresentAt?: number;
+  /** When the roster last BECAME empty of other people; `undefined` while anyone is listed, or on a
+   *  lane that never reports a roster (unknown, not empty). */
+  rosterEmptySince?: number;
+  /** A named participant other than the bot has been listed at some point in this meeting. */
+  rosterOccupantSeen?: boolean;
 }
 
 export interface RemoteAudioActivitySource {
@@ -62,6 +71,9 @@ export interface RemoteAudioActivityTap extends RemoteAudioActivitySource {
    *  unknown), and a tap that does not implement it — a test double, an embedder's own — keeps
    *  compiling and keeps today's behaviour. */
   observeStreamPresence?(count: number): void;
+  /** Page-side roster coverage, bot excluded: names read, and the lower bound on participants
+   *  (names + tiles whose name did not resolve). OPTIONAL like stream presence. */
+  observeRoster?(named: number, participants: number): void;
 }
 
 /** `capture-fault` = "these streams are connected and we are hearing NOTHING from them" — the bot is
@@ -113,6 +125,8 @@ export function createRemoteAudioActivityTap(options: {
         streamsConnected: state.streamsConnected,
         streamsObservedAt: state.streamsObservedAt,
         streamsPresentAt: state.streamsPresentAt,
+        rosterEmptySince: state.rosterEmptySince,
+        rosterOccupantSeen: state.rosterOccupantSeen,
       };
     },
     observeStreamPresence(count: number): void {
@@ -125,6 +139,19 @@ export function createRemoteAudioActivityTap(options: {
         streamsPresentAt: count > 0 ? at : state.streamsPresentAt,
       };
     },
+    observeRoster(named: number, participants: number): void {
+      if (!Number.isFinite(named) || !Number.isFinite(participants) || named < 0 || participants < 0) return;
+      const occupantSeen = state.rosterOccupantSeen === true || named > 0;
+      // Teams leaves ONE nameless tile on screen when the bot is alone, so a single unresolved tile
+      // is the empty room. No tiles at all is empty only once somebody has been listed: before that
+      // it equally means the page is not readable.
+      const empty = named === 0 && (participants === 1 || (participants === 0 && occupantSeen));
+      state = {
+        ...state,
+        rosterOccupantSeen: occupantSeen,
+        rosterEmptySince: empty ? state.rosterEmptySince ?? now() : undefined,
+      };
+    },
     snapshot(): RemoteAudioActivitySnapshot {
       return { ...state };
     },
@@ -135,7 +162,9 @@ export const silenceAlonenessAdapter: AlonenessAdapter = {
   name: 'silence',
   evaluate(snapshot, now, windowMs): AlonenessVerdict {
     if (!snapshot.available || snapshot.lastRemoteAudioAt === undefined) return 'unavailable';
-    return now - snapshot.lastRemoteAudioAt >= windowMs ? 'alone' : 'not-alone';
+    // In an emptied room the clock runs from the later of the last sound and the last departure.
+    const since = Math.max(snapshot.lastRemoteAudioAt, snapshot.rosterEmptySince ?? 0);
+    return now - since >= windowMs ? 'alone' : 'not-alone';
   },
 };
 
@@ -166,6 +195,11 @@ export const silenceAlonenessAdapter: AlonenessAdapter = {
  *   | yes              | >=1              | yes             | someone there        | silence window |
  *   | yes              | >=1              | none for a window| deaf bot (#1192)    | HOLD + report  |
  *   | yes              | unknown (gmeet)  | —               | no presence oracle   | silence window |
+ *   | yes              | >=1, roster empty| none            | empty room           | -> `left_alone` |
+ *
+ * The last row is Teams: its server-side mix is one stream that stays live with nobody in the room,
+ * and capture drops frames below its silence gate, so stream + no frames describes an empty room as
+ * well as a deaf bot. The roster is what separates them.
  *
  * Row 2 is #887's; row 4 is this guard's; the guard is written so row 2 stays correct whether #887
  * has landed or not (before it, the row is simply unreachable — never wrong).
@@ -177,6 +211,7 @@ export const silenceAlonenessAdapter: AlonenessAdapter = {
  * It abstains whenever the presence signal cannot carry the decision:
  *   - the lane never reports presence (gmeet captures per channel — unknown => today's behaviour);
  *   - the last report is staler than `stalenessMs` (a dead page must not hold a bot open);
+ *   - the roster lists nobody but the bot (a live stream with no one behind it);
  *   - no stream has been reported present recently (the room really did empty — row 2);
  *   - frames are still arriving inside the window (capture is alive; silence is the room's, and a
  *     zero-energy frame keeps counting as silence exactly as before).
@@ -187,6 +222,7 @@ export function createDeafCaptureGuardAdapter(options: { stalenessMs?: number } 
     name: 'deaf-capture-guard',
     evaluate(snapshot, now, windowMs): AlonenessVerdict {
       if (!snapshot.available) return 'alone';                                   // the monitor owns unavailable
+      if (snapshot.rosterEmptySince !== undefined) return 'alone';               // nobody left to hear
       if (snapshot.streamsObservedAt === undefined) return 'alone';              // presence unknown
       if (now - snapshot.streamsObservedAt > stalenessMs) return 'alone';        // presence stale
       if (snapshot.streamsPresentAt === undefined) return 'alone';               // never any stream (row 2)
@@ -201,11 +237,11 @@ export function createDeafCaptureGuardAdapter(options: { stalenessMs?: number } 
 
 export const deafCaptureGuardAdapter: AlonenessAdapter = createDeafCaptureGuardAdapter();
 
-export function resolveAloneSilenceWindowMs(
+function configuredAloneWindowMs(
   explicitEveryoneLeftTimeout: number | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-  warn: (message: string) => void = (message) => console.warn(`[bot] ${message}`),
-): number {
+  env: NodeJS.ProcessEnv,
+  warn: (message: string) => void = () => { /* silent */ },
+): number | undefined {
   if (typeof explicitEveryoneLeftTimeout === 'number'
     && Number.isFinite(explicitEveryoneLeftTimeout)
     && explicitEveryoneLeftTimeout > 0) {
@@ -217,12 +253,31 @@ export function resolveAloneSilenceWindowMs(
     if (Number.isFinite(value) && value > 0) return value;
     warn(`BOT_ALONE_SILENCE_WINDOW_MS=${JSON.stringify(raw)} is invalid; using the 10-minute default`);
   }
-  return DEFAULT_ALONE_SILENCE_WINDOW_MS;
+  return undefined;
+}
+
+export function resolveAloneSilenceWindowMs(
+  explicitEveryoneLeftTimeout: number | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  warn: (message: string) => void = (message) => console.warn(`[bot] ${message}`),
+): number {
+  return configuredAloneWindowMs(explicitEveryoneLeftTimeout, env, warn) ?? DEFAULT_ALONE_SILENCE_WINDOW_MS;
+}
+
+/** The window for a room whose roster has emptied: a configured window (per-meeting, then
+ *  deployment) is the operator's answer and applies unchanged; otherwise the shorter default. */
+export function resolveEmptyRoomWindowMs(
+  explicitEveryoneLeftTimeout: number | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  return configuredAloneWindowMs(explicitEveryoneLeftTimeout, env) ?? DEFAULT_EMPTY_ROOM_WINDOW_MS;
 }
 
 export function createSilenceAlonenessSource(options: {
   activity: RemoteAudioActivitySource;
   windowMs: number;
+  /** Window once everyone who was listed has left the roster. Default: `windowMs`. */
+  emptyRoomWindowMs?: number;
   adapters?: readonly AlonenessAdapter[];
   now?: () => number;
   pollMs?: number;
@@ -261,9 +316,13 @@ export function createSilenceAlonenessSource(options: {
         if (stopped || fired || adapters.length === 0) return;
         const at = now();
         const snapshot = options.activity.snapshot();
+        // Someone was here and nobody is listed now: the shorter window applies. A bot still waiting
+        // for the first arrival keeps the full one.
+        const roomEmptied = snapshot.rosterEmptySince !== undefined && snapshot.rosterOccupantSeen === true;
+        const windowMs = roomEmptied ? options.emptyRoomWindowMs ?? options.windowMs : options.windowMs;
         let captureFault = false;
         for (const adapter of adapters) {
-          const verdict = adapter.evaluate(snapshot, at, options.windowMs);
+          const verdict = adapter.evaluate(snapshot, at, windowMs);
           // A deaf capture is not a leave and not a veto: it withholds the verdict and reports.
           if (verdict === 'capture-fault') { captureFault = true; continue; }
           if (verdict !== 'alone') return;
@@ -291,7 +350,8 @@ export function createSilenceAlonenessSource(options: {
         captureFaultLoggedAt = null;
         fired = true;
         stop();
-        log(`aloneness: silence verdict (last_remote_audio_at=${snapshot.lastRemoteAudioAt}, window_ms=${options.windowMs})`);
+        log(`aloneness: ${roomEmptied ? 'empty-room' : 'silence'} verdict (last_remote_audio_at=${snapshot.lastRemoteAudioAt},`
+          + ` roster_empty_since=${snapshot.rosterEmptySince ?? 'n/a'}, window_ms=${windowMs})`);
         callback();
       };
 

@@ -219,6 +219,10 @@ finishes as `completed(left_alone)`. The same rule covers an empty room and a ro
 notetakers: it listens to the remote-audio signal and does not identify participants by name. Bot-generated
 speech is not part of that signal.
 
+On Microsoft Teams the bot also reads the participant list. Once everyone who was listed has gone and the
+room has been quiet for two minutes, it leaves without waiting out the silence window. A window you set
+yourself applies to both cases.
+
 Set a per-meeting window with `automatic_leave.max_time_left_alone` (milliseconds):
 
 ```bash
