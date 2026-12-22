@@ -88,11 +88,12 @@ def _mail_rig(monkeypatch, *, fail_for=(), title=None):
     class _Ch:
         name = "fake"
 
-        def send(self, to, subject, body, *, link=None, in_reply_to=None):
+        def send(self, to, subject, body, *, link=None, in_reply_to=None, attachments=None):
             sent_to.append(to)
             if to in fail_for:
                 raise OSError("SMTP 421 — try again later")
-            return ch.send(to, subject, body, link=link, in_reply_to=in_reply_to)
+            return ch.send(to, subject, body, link=link, in_reply_to=in_reply_to,
+                           attachments=attachments)
 
     notify_mod.use(_Ch())
     monkeypatch.setattr(production, "mint_scaffold", FakeScaffolds())

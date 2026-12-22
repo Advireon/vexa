@@ -993,8 +993,44 @@ def _transcript_attachment(ctx, row_id=None) -> list:
         logger.warning("post_meeting: transcript of meeting %r unreadable — mailing without the "
                        ".txt attachment", meeting)
         return []
-    slug = _re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower()[:60] or "meeting"
-    return [(f"transcript-{slug}-{meeting}.txt", doc.encode("utf-8"), "text/plain")]
+    return [(f"transcript-{_attachment_slug(title)}-{meeting}.txt", doc.encode("utf-8"),
+             "text/plain")]
+
+
+def _attachment_slug(title: str) -> str:
+    """The meeting title as it appears in an attachment's filename."""
+    return _re.sub(r"[^A-Za-z0-9]+", "-", str(title or "")).strip("-").lower()[:60] or "meeting"
+
+
+def _summary_attachment(ctx, report: str, row_id=None) -> list:
+    """The meeting's report as a Markdown file for every post-meeting mail that carries it:
+    `[(filename, bytes, "text/markdown")]` — title, date, who spoke, then the report itself
+    (decisions, commitments and its Action items), already in the form a person reads in a mail.
+
+    Who spoke is read from the transcript, never from the report, so the list is complete whatever
+    the report chose to mention. An unreadable transcript costs the file its `Speakers` line and
+    nothing else: the summary still travels, and the gap is logged naming the meeting."""
+    if not str(report or "").strip():
+        return []
+    uid = str(ctx.refs.get("uid") or "")
+    meeting = row_id or ctx.refs.get("meeting_id")
+    title = _mail_title(ctx)
+    speakers = mt.transcript_speakers(uid, meeting) if uid and meeting else None
+    if speakers is None:
+        logger.warning("post_meeting: speakers of meeting %r unreadable — summary attached "
+                       "without the Speakers line", meeting)
+    head = [f"# {title}", ""]
+    try:
+        stamp = _meeting_stamp(ctx, uid)
+        m = _re.fullmatch(r"(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})", stamp)
+        head.append(f"**Date:** {f'{m[1]} {m[2]}:{m[3]}' if m else stamp}  ")
+    except Exception:  # noqa: BLE001 — a date we cannot place never costs the person the file
+        pass
+    if speakers:
+        head.append(f"**Speakers:** {', '.join(speakers)}")
+    doc = "\n".join(head).rstrip() + "\n\n" + str(report).strip() + "\n"
+    return [(f"summary-{_attachment_slug(title)}-{meeting}.md", doc.encode("utf-8"),
+             "text/markdown")]
 
 
 def _organizer_address(ctx) -> str:
@@ -1969,9 +2005,11 @@ def build(reg: Registry, db) -> None:
             provenance={"flow": "post_meeting", "step": "email_minutes",
                         "reaction_id": str(getattr(ctx, "reaction_id", "") or ""),
                         "minted_by": str(ctx.refs["uid"])})
+        # THE TWO FILES: the full transcript, and the summary (who spoke, what was decided, the
+        # action items) as Markdown. Built once — the group fan-out below carries the same bytes.
+        files = _transcript_attachment(ctx, row_id) + _summary_attachment(ctx, report, row_id)
         mid = mail("minutes", organizer, f"Minutes: {_mail_title(ctx)}", body, link=link, db=db,
-                   uid=str(ctx.refs["uid"]),
-                   attachments=_transcript_attachment(ctx, row_id))
+                   uid=str(ctx.refs["uid"]), attachments=files)
         if mid is None:
             return Done({"skipped": "mail.minutes is off"})
         mx.register_thread(db, mid, ctx.refs["uid"], f"meet-{ctx.refs['meeting_id']}")
@@ -1984,11 +2022,12 @@ def build(reg: Registry, db) -> None:
         # message id is the receipt — so the fan-out cannot fail it, and each member is mailed inside
         # its own guard: one bad address must not cost the rest of the group their notes.
         _mail_group_members(ctx, row, subject=f"Minutes: {_mail_title(ctx)}", body=body,
-                            already=organizer, row_id=row_id)
+                            already=organizer, row_id=row_id, attachments=files)
         return Done({"message_id": mid, "link": link}, provider_ref=mid)
 
 
-    def _mail_group_members(ctx, row, *, subject: str, body: str, already: str, row_id) -> int:
+    def _mail_group_members(ctx, row, *, subject: str, body: str, already: str, row_id,
+                            attachments=None) -> int:
         """Send the write-up to the OTHER members of the workspace this meeting is bound to. Returns
         how many were mailed; NEVER raises.
 
@@ -2039,7 +2078,8 @@ def build(reg: Registry, db) -> None:
                     provenance={"flow": "post_meeting", "step": "email_minutes_group",
                                 "reaction_id": str(getattr(ctx, "reaction_id", "") or ""),
                                 "minted_by": uid, "workspace": str(ws)})
-                if mail("minutes", addr, subject, body, link=their_link, db=db, uid=uid):
+                if mail("minutes", addr, subject, body, link=their_link, db=db, uid=uid,
+                        attachments=attachments):
                     sent += 1
             except Exception as e:  # noqa: BLE001 — one member's mail never costs the others theirs
                 logger.warning("group minutes: member mail failed in workspace %s (uid %s): %s", ws, uid, e)
@@ -2483,6 +2523,9 @@ def build(reg: Registry, db) -> None:
             subject = _mail_title(ctx)
         # ONE BODY, BUILT ONCE, FOR EVERYBODY. Nothing inside the loop touches it.
         body = head + "\n\n" + report
+        # THE SAME SUMMARY FILE the organiser gets, built once like the body. Attendees get the
+        # summary and not the full transcript file.
+        files = _summary_attachment(ctx, report, mid)
         # Durable across retries: a StepError below re-runs this step, and an attendee already
         # mailed must not be mailed twice. ctx.scratch is persisted after every step.
         sent = list(ctx.scratch.setdefault("sent", []))
@@ -2553,7 +2596,7 @@ def build(reg: Registry, db) -> None:
             # anything about the meeting:" trailer. Four elements were approved; this is four.
             try:
                 if not mail("attendee-report", a, subject, body, link=link, db=db,
-                            uid=str(ctx.refs.get("uid") or "")):
+                            uid=str(ctx.refs.get("uid") or ""), attachments=files):
                     continue
                 sent.append(a)
                 ctx.scratch["sent"] = sent

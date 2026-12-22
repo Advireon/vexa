@@ -36,7 +36,10 @@ Write the report AS YOUR REPLY, in this shape:
    existing pages (it lands in the meeting's note, where each one is a chip); a speaker the
    transcript could not identify ("Speaker 2") stays plain text;
 2) a line '---';
-3) 2-4 crisp action points.
+3) a heading `## Action items`, then one line per action item the meeting agreed, in this form:
+   `- <Owner> — <action> (<due date, if one was said>)`. The owner is the person who took it on,
+   named as in the transcript; write `Unassigned` when nobody did. List every action item that was
+   agreed, not a fixed number; if none were, write `- None agreed.`
 
 Your reply is emailed to everyone who was in the room, verbatim, so no preamble and no
 meta-commentary — no "here is the report", no note about what you did or could not do.

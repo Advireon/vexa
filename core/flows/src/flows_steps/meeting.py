@@ -263,13 +263,11 @@ def _clock(seconds) -> str:
     return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
 
 
-def transcript_document(uid: str, meeting_id, *, title: str = "") -> str | None:
-    """The meeting's transcript as a plain-text document, one line per confirmed segment:
-    `[hh:mm:ss] Speaker: text` — or **None** when it could not be read at all.
-
-    Read through the owning service's endpoint, like `transcript_text`. Live drafts
-    (`completed: false`) are left out: after the meeting every segment is confirmed, and a draft
-    that never was would repeat words its confirmation already carries."""
+def _confirmed_transcript(uid: str, meeting_id) -> tuple[dict, list[dict]] | None:
+    """The transcript body and its confirmed, non-empty segments in time order — or **None** when
+    it could not be read at all. Live drafts (`completed: false`) are left out: after the meeting
+    every segment is confirmed, and a draft that never was would repeat words its confirmation
+    already carries."""
     try:
         _st, body = http("GET", f"{meetings_door()}/transcripts/by-id/{meeting_id}",
                          door_headers(str(uid)))
@@ -281,6 +279,18 @@ def transcript_document(uid: str, meeting_id, *, title: str = "") -> str | None:
             if isinstance(g, dict) and g.get("completed") is not False
             and str(g.get("text") or "").strip()]
     segs.sort(key=lambda g: float(g.get("start") or 0))
+    return body, segs
+
+
+def transcript_document(uid: str, meeting_id, *, title: str = "") -> str | None:
+    """The meeting's transcript as a plain-text document, one line per confirmed segment:
+    `[hh:mm:ss] Speaker: text` — or **None** when it could not be read at all.
+
+    Read through the owning service's endpoint, like `transcript_text`."""
+    read = _confirmed_transcript(uid, meeting_id)
+    if read is None:
+        return None
+    body, segs = read
     head = [title.strip()] if title.strip() else []
     if body.get("start_time"):
         head.append(f"Started: {body['start_time']}")
@@ -289,6 +299,21 @@ def transcript_document(uid: str, meeting_id, *, title: str = "") -> str | None:
     if not lines:
         lines = ["(no speech was captured in this meeting)"]
     return "\n".join(head + ([""] if head else []) + lines) + "\n"
+
+
+def transcript_speakers(uid: str, meeting_id) -> list[str] | None:
+    """Everyone who spoke in the meeting, once each, in the order they first spoke — or **None**
+    when the transcript could not be read at all. A segment with no speaker is `Unknown`, the same
+    name `transcript_document` gives it."""
+    read = _confirmed_transcript(uid, meeting_id)
+    if read is None:
+        return None
+    seen: list[str] = []
+    for g in read[1]:
+        name = str(g.get("speaker") or "Unknown").strip() or "Unknown"
+        if name not in seen:
+            seen.append(name)
+    return seen
 
 
 def transcript_segment_count(uid: str, meeting_id, tickets=None) -> int | None:
