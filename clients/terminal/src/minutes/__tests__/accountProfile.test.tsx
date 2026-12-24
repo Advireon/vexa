@@ -19,7 +19,7 @@ function serve(me: unknown, active: unknown = { subject: "1", active: [] }) {
   return calls;
 }
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); localStorage.clear(); });
 
 describe("account menu — the Company profile", () => {
   it("an instance administrator is offered Switch to Company", async () => {
@@ -52,5 +52,44 @@ describe("account menu — the Company profile", () => {
     fireEvent.click(screen.getByRole("button", { name: /Acme Ltd/ }));
     expect(screen.getByRole("menuitem", { name: "Switch back to Founder" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Switch to Company" })).toBeNull();
+  });
+});
+
+describe("account menu — back to the workbench", () => {
+  it("an instance administrator is offered the workbench, and choosing it stores the full shape", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TERMINAL_MODE", "minutes");
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve({ authenticated: true, user: { email: "founder@acme.example", name: "Founder" }, can_work_as_company: true });
+    render(<AccountBadge />);
+    await screen.findByText("Founder");
+    fireEvent.click(screen.getByRole("button", { name: /Founder/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Back to workbench" }));
+    expect(localStorage.getItem("vexa.terminalMode")).toBe("full");
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("working as the company, the way back also switches the session to the person", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    const calls = serve(
+      { authenticated: true, admin_account: true, user: { email: "company@acme.example" }, company: { person: { email: "founder@acme.example", name: "Founder" } } },
+      { subject: "99", admin_account: true, active: [{ slug: "_global", name: "Acme Ltd" }] },
+    );
+    render(<AccountBadge />);
+    await screen.findByText("Acme Ltd");
+    fireEvent.click(screen.getByRole("button", { name: /Acme Ltd/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Back to workbench" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/auth/company" && c.body === JSON.stringify({ to: "me" }))).toBe(true));
+    // the server refused here (500): the reload still lands on the workbench
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+  });
+
+  it("everybody else sees no workbench entry", async () => {
+    serve({ authenticated: true, user: { email: "someone@acme.example", name: "Someone" }, can_work_as_company: false });
+    render(<AccountBadge />);
+    await screen.findByText("Someone");
+    fireEvent.click(screen.getByRole("button", { name: /Someone/ }));
+    expect(screen.queryByRole("menuitem", { name: "Back to workbench" })).toBeNull();
   });
 });

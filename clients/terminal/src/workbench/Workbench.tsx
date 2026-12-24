@@ -28,7 +28,8 @@ import { liveMeetingsNow } from "../surfaces/liveMeetings";
 import { firstViewPlan } from "./firstView";
 import { isOwnedPath, meetingIdFromPath, meetingPath } from "../platform/meetingRoute";
 import { useTheme } from "../platform/theme";
-import { meetingsOnly, minutesOnly } from "../platform/mode";
+import { meetingsOnly, minutesOnly, setTerminalMode } from "../platform/mode";
+import { switchProfile } from "../minutes/AccountBadge";
 
 // ── theme toggle: dark ⇄ day mode, icon button in the profile row ──
 function ThemeToggle() {
@@ -213,11 +214,17 @@ function LeftPane() {
 function UserProfile() {
   const layout = useService(LayoutServiceId);
   const [user, setUser] = useState<{ email?: string | null; name?: string | null } | null>(null);
+  // An instance administrator on a deployment with an admin account can open the company console.
+  const [canWorkAsCompany, setCanWorkAsCompany] = useState(false);
   useEffect(() => {
     let active = true;
     fetch("/api/auth/me", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => active && setUser((d?.user as { email?: string; name?: string } | undefined) ?? null))
+      .then((d) => {
+        if (!active) return;
+        setUser((d?.user as { email?: string; name?: string } | undefined) ?? null);
+        setCanWorkAsCompany(d?.can_work_as_company === true);
+      })
       .catch(() => undefined);
     return () => { active = false; };
   }, []);
@@ -225,6 +232,13 @@ function UserProfile() {
   const email = user?.email ?? "";
   const name = (user?.name || (email ? email.split("@")[0] : "") || "Account").trim();
   const initials = (name.match(/\b[a-z0-9]/gi) || []).slice(0, 2).join("").toUpperCase() || "?";
+
+  // THE COMPANY CONSOLE: the minutes shape, worked as the company. Both take effect on reload;
+  // a refused company switch still lands the admin in the minutes shape as themselves.
+  const openCompanyConsole = () => {
+    setTerminalMode("minutes");
+    void switchProfile("company").then((ok) => { if (!ok) window.location.reload(); });
+  };
 
   const signOut = () => {
     void fetch("/api/auth/logout", { method: "POST" }).finally(() => {
@@ -240,6 +254,12 @@ function UserProfile() {
         <div className="t-xs fw-500 c-1" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</div>
         {email && <div className="t-xs c-3" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</div>}
       </div>
+      {canWorkAsCompany && (
+        <button type="button" title="Company console" data-acct="company-console" onClick={openCompanyConsole}
+          className="bg-none bd-none c-3 p-1 r-md" style={{ flex: "none", cursor: "pointer", display: "flex" }}>
+          <Icon name="building" size={15} />
+        </button>
+      )}
       <button type="button" title="Settings"
         onClick={() => layout.openTab({ id: "settings", title: "Settings", kind: "settings", params: {} })}
         className="bg-none bd-none c-3 p-1 r-md" style={{ flex: "none", cursor: "pointer", display: "flex" }}>

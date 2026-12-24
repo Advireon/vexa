@@ -18,12 +18,15 @@
  *  removed and the caller reloads, so the previous account's state is never shown; after that
  *  reload the answer is `unverified` and no further reload is asked for.
  *
- *  Exempt: `vexa.account` itself and `vexa.terminal.theme` — the theme is read by an inline script
- *  before any account is known (no flash of the wrong theme) and says nothing about an account. */
+ *  Exempt: `vexa.account` itself, `vexa.terminal.theme` — the theme is read by an inline script
+ *  before any account is known (no flash of the wrong theme) and says nothing about an account —
+ *  and `vexa.terminalMode`, the shape this browser loads (platform/mode.ts): it is chosen by one
+ *  account and read by the next, since the company console is reached by moving this tab from the
+ *  person to the company, and the shape must hold across that move. */
 
 export const ACCOUNT_KEY = "vexa.account";
 const PREFIX = "vexa.";
-const EXEMPT = new Set<string>([ACCOUNT_KEY, "vexa.terminal.theme"]);
+const EXEMPT = new Set<string>([ACCOUNT_KEY, "vexa.terminal.theme", "vexa.terminalMode"]);
 const UNVERIFIED = "?";
 
 type Native = { get: Storage["getItem"]; set: Storage["setItem"]; remove: Storage["removeItem"] };
