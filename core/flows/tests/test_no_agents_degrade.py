@@ -51,8 +51,9 @@ class _Sent(list):
     longer looking at, and the send goes to real SMTP. It passed standalone and failed in the
     suite, which is the worst shape of green there is."""
 
-    def __call__(self, to, subject, body, *, link=None, in_reply_to=None):
-        self.append({"to": to, "subject": subject, "body": body, "link": link})
+    def __call__(self, to, subject, body, *, link=None, in_reply_to=None, attachments=None):
+        self.append({"to": to, "subject": subject, "body": body, "link": link,
+                     "attachments": list(attachments or [])})
         return f"<fake-{len(self)}@test>"
 
 NO_AGENT = lambda d: d != "agent"          # noqa: E731 — the no-agents profile, as a predicate

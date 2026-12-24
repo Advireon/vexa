@@ -400,6 +400,16 @@ export const googleNameInputSelectors: string[] = [
   'input[placeholder*="Name"]'
 ];
 
+// Guest interstitial — a signed-out browser can land on a "Continue as guest" /
+// "Sign in with Google" chooser before the lobby; the name input renders only
+// after "Continue as guest" is clicked. Exact English text (UI locale pinned,
+// #856); never the "Sign in with Google" button beside it.
+export const googleContinueAsGuestSelectors: string[] = [
+  '//button[.//span[text()="Continue as guest"]]',
+  'button:has-text("Continue as guest")',
+  '[role="button"]:has-text("Continue as guest")'
+];
+
 // Authenticated-lobby primary CTA — "Join now" / "Switch here" / "Ask to join".
 // Same ordering rule as googleJoinButtonSelectors above: ordered resolution makes
 // list position authoritative, so the EXACT text selectors come FIRST and the

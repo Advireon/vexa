@@ -78,6 +78,7 @@
  *     failure: the red line is reserved for a read that actually broke, and it names what broke.
  */
 import { PersonChip } from "./shell2/PersonChip";
+import { InviteDialog } from "./desktop/home2/NewWorkspace";
 import { Identity } from "../ui-kit/Identity";
 import {
   useCallback, useEffect, useLayoutEffect, useRef, useState,
@@ -189,8 +190,6 @@ const actS: CSSProperties = {
   display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
   border: "1px solid var(--line)", background: surface.raised, color: "var(--t2)",
 };
-/** …and the last one is the icon alone, with its name carried by `aria-label` and the tooltip. */
-const iconActS: CSSProperties = { ...actS, width: 26, padding: 0, justifyContent: "center" };
 /** THE LOADING STATE — the two rows as skeleton bars, so the header does not jump when they arrive
  *  and nothing false is said in the meantime (#1634's design spec, "States"). */
 const barS = (w: number | string): CSSProperties => ({
@@ -336,6 +335,7 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);   // the receipt of the last act
   const [attaching, setAttaching] = useState(false);
+  const [inviting, setInviting] = useState(false);
   // THE CHANGED PAGE OPENS WHERE IT LIVES. The same callback every link inside a document uses, so
   // the title in the last-change row behaves exactly like a link in the prose under it — including
   // in-place navigation with the pane's own back/forward, which a bespoke handler would not have.
@@ -350,7 +350,7 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
   useEffect(() => {
     let live = true;
     setFacts(null); setFailed(null); setCommits(null); setThisPage(false); setShown(HISTORY_PAGE);
-    setOpenSha(null); setArmed(null); setSaid(null); setAttaching(false);
+    setOpenSha(null); setArmed(null); setSaid(null); setAttaching(false); setInviting(false);
     // CLOSED, WITHOUT ASKING ANYTHING (Vexa-ai/vexa#1642). No storage is read here — not the
     // retired `vexa.wsreadme.open:<slug>`, not a versioned successor to it — so a posture written
     // by any earlier build cannot open this panel on arrival, in the founder's browser or anyone's.
@@ -478,12 +478,12 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
       postIntent({ kind: "policies_wizard", workspace: POLICIES_WORKSPACE, path: POLICIES_PATH });
       return;
     }
-    // ADDING A MEMBER IS #1632'S OWN ACT, which landed on this branch while this was being built.
-    // The strip's button is a second door into it, not a second implementation: the same typed
-    // intent, the same ask, the same verb. `Add an editor` is deliberately NOT this — the company
+    // ADDING USERS IS A FORM, the one a new workspace ends on: addresses in, accounts added, everyone
+    // else invited by the server. It needs no agent turn, so it works with no model and with a slow
+    // one. `Add an editor` is deliberately NOT this — the company
     // layer's editors are a named set in `POLICIES.md`, and `workspace_invite` refuses `_global`
     // precisely because a membership record there would authorise nothing.
-    if (a.id === "member") { postIntent({ kind: "member_add", workspace: facts.slug }); return; }
+    if (a.id === "member") { setInviting(true); return; }
     // WHAT THE ACT CALLS THIS PLACE. A desk is "your desk" and the company layer is the company's
     // own name — never the slug, which is an address: the same rule the chat header keeps (F49,
     // where the founder met `126`) applied to the sentence an act puts in front of the agent.
@@ -504,6 +504,8 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
 
   return (
     <div data-ws-readme data-ws-kind={facts.kind} style={box}>
+      {inviting && <InviteDialog open slug={facts.slug} name={facts.name || facts.slug} onClose={() => setInviting(false)}
+        onInvited={() => { void loadWorkspaceFacts(p.slug).then(setFacts).catch(() => undefined); }} />}
       {/* THE HEADER — eyebrow, title, the people row, the last-change row, then the hairline
           (#1634's design spec, 2026-09-06 22:15Z: *"no one will read it and no one will be happy
           about this, make it a proper design — follow guidelines"*). Capped at 12vh for #1628's
@@ -531,23 +533,21 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
           </span>
           {/* THE ACTS. Each queues a same-target act on the open chat and none opens a form
               (#1632). History is the disclosure — it opens the sections #1628 built, it is the only
-              one a reader gets, and it is the icon alone: it is the act nobody needs a word for,
-              and its name is in `aria-label` and the tooltip where a word costs no room. */}
+              one a reader gets, and it carries its word beside its icon like the others. */}
           <span data-ws-acts className="ml-auto" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", flex: "none" }}>
             {acts.map((a) => {
               const isHistory = a.id === "history";
               return (
                 <button key={a.id} data-ws-strip-act={a.id} title={a.why}
-                  aria-label={isHistory ? a.label : undefined}
                   {...(isHistory
                     ? { "data-ws-details": "", "aria-expanded": details, "aria-controls": "ws-details" }
                     : {})}
                   onClick={() => (isHistory ? openDetails() : fire(a))}
                   // The open state is a whole `border`, not a `borderColor` beside the shorthand:
                   // React warns on the mix, and closing the disclosure logged it every time.
-                  style={{ ...(isHistory ? iconActS : actS), ...(isHistory && details
+                  style={{ ...actS, ...(isHistory && details
                     ? { background: surface.raisedHi, border: "1px solid var(--line2)", color: "var(--t1)" } : {}) }}>
-                  {isHistory ? <Icon name="history" size={13} /> : a.label}
+                  {isHistory && <Icon name="history" size={13} />}{a.label}
                 </button>
               );
             })}
@@ -636,18 +636,13 @@ export function WorkspaceReadmePanel(p: { slug?: string; path: string; title?: s
                     member list is shown to contributors and owners.
                   </div>
                 )}
-              {/* ADDING A MEMBER IS A CONVERSATION (Vexa-ai/vexa#1632). This used to mint an invite
-                  link for a reader and print it here — which is how the founder met
-                  `invite role must be one of ('contributor',)` on a control that offered no role at
-                  all. It is now one press and no field: *"this add member should just ask chat to do
-                  that with mcp, asking their emails etc."* The addresses and the role are what the
-                  agent asks for, and there is nothing this page could ask that it would not ask
-                  better — the roles need a sentence each, and a select box has nowhere to put one. */}
+              {/* The same form as the header's button. Everyone joins as a contributor; Change role is
+                  on each row. */}
               {owner && (
                 <div className="mt-1_5">
                   <button data-ws-act="member-add" className="vx-btn" data-variant="secondary"
-                    onClick={() => { postIntent({ kind: "member_add", workspace: facts.slug }); }}>
-                    Add a member…
+                    onClick={() => setInviting(true)}>
+                    Add users…
                   </button>
                 </div>
               )}

@@ -16,6 +16,7 @@ import { openMyProfile } from "./shell2/personOpen";
 import { Modal } from "../ui-kit/Modal";
 import { DirectorySearch } from "../surfaces/profile/PublicProfile";
 import { applyCachedAppearance, refreshAppearance } from "../platform/appearance";
+import { setTerminalMode } from "../platform/mode";
 
 export function switchAccount(): void {
   void fetch("/api/auth/logout", { method: "POST" }).finally(() => {
@@ -43,6 +44,14 @@ interface Me {
   dev_test_users?: boolean;
   /** An instance administrator on a deployment with an admin account. */
   can_work_as_company?: boolean;
+}
+
+/** Back to the full workbench, as the person: the shape and (when working as the company) the
+ *  session both change, and the page reloads so every surface reads them. */
+export function backToWorkbench(asCompany: boolean): void {
+  setTerminalMode("full");
+  if (!asCompany) { window.location.reload(); return; }
+  void switchProfile("me").then((ok) => { if (!ok) window.location.reload(); });
 }
 
 export function AccountBadge() {
@@ -145,6 +154,11 @@ export function AccountBadge() {
           {company && (
             <button role="menuitem" data-acct="person" className="vx-menu-item" onClick={() => flip("me")}>
               <span className="vx-menu-icon" aria-hidden><Icon name="user" size={14} /></span><span className="vx-menu-label">Switch back to {personName}</span>
+            </button>
+          )}
+          {(me?.can_work_as_company === true || company) && (
+            <button role="menuitem" data-acct="workbench" className="vx-menu-item" onClick={() => { setOpen(false); backToWorkbench(Boolean(company)); }}>
+              <span className="vx-menu-icon" aria-hidden><Icon name="panel" size={14} /></span><span className="vx-menu-label">Back to workbench</span>
             </button>
           )}
           {switchError && <div role="alert" className="vx-menu-item">{switchError}</div>}

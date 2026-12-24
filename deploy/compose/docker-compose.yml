@@ -1036,7 +1036,7 @@ services:
         condition: service_completed_successfully
     # `bots`: bots post their lifecycle callbacks and uploads here. `connections`: the credential
     # broker, which keeps bot accounts.
-    networks: [vexa, bots, connections]
+    networks: [vexa, bots, connections, transcription-net]
     restart: unless-stopped
 
   gateway:
@@ -1992,7 +1992,7 @@ services:
         condition: service_healthy
       connections-keys:
         condition: service_completed_successfully
-    networks: [vexa, connections]
+    networks: [vexa, connections, transcription-net]
     restart: unless-stopped
   # ─── Connections: the credential broker (credential-broker.v1, ADR-0040) ────────────────────────
   # One-shot: generates the four role keys and the store key, each into its own volume, the first
@@ -2333,3 +2333,6 @@ networks:
     internal: true
   connections-egress:
     driver: bridge
+  transcription-net:
+    external: true
+    name: transcription_transcription-net

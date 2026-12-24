@@ -9,8 +9,10 @@ import {
   deafCaptureGuardAdapter,
   deafLaneFault,
   resolveAloneSilenceWindowMs,
+  resolveEmptyRoomWindowMs,
   silenceAlonenessAdapter,
 } from './aloneness.js';
+import { makeObservationSink } from './capture-bridge.js';
 import { createSttFaultReporter } from './stt-faults.js';
 
 let failed = 0;
@@ -44,6 +46,7 @@ const quietEnergy = 0.001;
 function fixture(windowMs = 1_000, extra: {
   adapters?: Parameters<typeof createSilenceAlonenessSource>[0]['adapters'];
   onCaptureFault?: () => void;
+  emptyRoomWindowMs?: number;
 } = {}) {
   const clock = new FakeClock();
   const scheduler = new FakeScheduler();
@@ -52,6 +55,7 @@ function fixture(windowMs = 1_000, extra: {
   const source = createSilenceAlonenessSource({
     activity,
     windowMs,
+    emptyRoomWindowMs: extra.emptyRoomWindowMs,
     adapters: extra.adapters,
     onCaptureFault: extra.onCaptureFault,
     now: clock.now,
@@ -540,6 +544,89 @@ console.log('deaf-lane guard — audio keeps arriving, no STT round-trip settles
     f.speakFor(900);
     check('a typed STT fault still rethrows, and counts as a round-trip', threw && f.incidents.length === 1, JSON.stringify(f.incidents));
   }
+}
+
+// ── The emptied Teams room: one server-side mix that stays live with nobody behind it, and a
+// capture gate that delivers no frames for silence. Stream + no frames is therefore also what an
+// empty room looks like; the roster is what tells it from a deaf bot.
+{
+  const MIN = 60_000;
+  // `roster` = [named, participants] as the page reports it, through the bridge's own sink.
+  const teamsRoom = (reportsRoster = true) => {
+    const f = fixture(10 * MIN, { emptyRoomWindowMs: 2 * MIN });
+    const { sink } = makeObservationSink('mixed', undefined, undefined, undefined,
+      (named, participants) => { if (reportsRoster) f.activity.observeRoster?.(named, participants); });
+    const state = { fired: 0 };
+    f.activity.ready();
+    f.source.onAlone(() => { state.fired++; });
+    return {
+      ...f, state,
+      roster: (named: number, participants: number) =>
+        sink('teams-speakers', { type: 'roster-coverage', platform: 'teams', named, participants }),
+      /** Time passes in 1s polls; the mix stream is live throughout. */
+      run: (ms: number, speaking = false) => {
+        for (let t = 0; t < ms; t += 1_000) {
+          f.clock.advance(1_000);
+          f.activity.observeStreamPresence?.(1);
+          if (speaking) f.activity.observeRemoteEnergy(loudEnergy);
+          f.scheduler.tick();
+        }
+      },
+    };
+  };
+  {
+    const r = teamsRoom();
+    r.roster(2, 2); r.run(18 * MIN, true);
+    r.roster(1, 1); r.run(5_000);
+    r.roster(0, 1); r.run(2 * MIN - 1_000);
+    check('emptied room: held inside the empty-room window', r.state.fired === 0);
+    r.run(1_000);
+    check('emptied room: leaves with the mix stream still live', r.state.fired === 1, JSON.stringify(r.logs));
+    check('emptied room: the verdict names its evidence', r.logs.some((m) => m.includes('empty-room verdict')));
+  }
+  {
+    const r = teamsRoom(false);
+    r.run(18 * MIN, true); r.run(60 * MIN);
+    check('control: the same room without a roster is held as a capture-fault',
+      r.state.fired === 0 && r.logs.some((m) => m.includes('capture-fault suspected')));
+  }
+  {
+    const r = teamsRoom();
+    r.roster(1, 1); r.run(MIN, true); r.run(60 * MIN);
+    check('people listed + no frames is still a deaf bot, never a leave', r.state.fired === 0);
+  }
+  {
+    const r = teamsRoom();
+    r.roster(1, 1); r.run(MIN, true);
+    r.roster(0, 1); r.run(MIN);
+    r.roster(1, 1); r.run(30 * MIN);
+    check('someone coming back cancels the empty room', r.state.fired === 0);
+  }
+  {
+    const r = teamsRoom();
+    r.roster(1, 1); r.run(MIN, true);
+    r.roster(0, 1); r.run(30 * MIN, true);
+    check('audio still arriving outranks an empty roster', r.state.fired === 0);
+  }
+  {
+    const r = teamsRoom();
+    r.roster(0, 1); r.run(9 * MIN);
+    check('nobody has arrived yet: the empty-room window does not apply', r.state.fired === 0);
+    r.run(MIN);
+    check('nobody ever arrives: leaves at the full silence window', r.state.fired === 1);
+  }
+  {
+    const r = teamsRoom();
+    r.roster(0, 4); r.run(30 * MIN);
+    check('several unnamed tiles are people, not an empty room', r.state.fired === 0);
+    const unread = teamsRoom();
+    unread.roster(0, 0); unread.run(30 * MIN);
+    check('a page that never listed anyone is unreadable, not empty', unread.state.fired === 0);
+  }
+  check('empty-room window: default, per-meeting, deployment',
+    resolveEmptyRoomWindowMs(undefined, {}) === 120_000
+    && resolveEmptyRoomWindowMs(300_000, { BOT_ALONE_SILENCE_WINDOW_MS: '60000' }) === 300_000
+    && resolveEmptyRoomWindowMs(undefined, { BOT_ALONE_SILENCE_WINDOW_MS: '60000' }) === 60_000);
 }
 
 console.log(failed

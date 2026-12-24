@@ -192,3 +192,4 @@ the diff reviewed, the passes on record. A **non-author may also validate the va
 ([how](https://docs.vexa.ai/governance/delivery#validation)). That is optional and not awaited:
 validators are credited in release notes alongside you, and the reporter of the original bug is
 the preferred validator of your fix.
+

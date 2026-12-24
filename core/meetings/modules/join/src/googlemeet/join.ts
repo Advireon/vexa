@@ -3,6 +3,7 @@ import { log, randomDelay, callJoiningCallback } from "../_host";
 import { BotConfig } from "../_host";
 import {
   googleNameInputSelectors,
+  googleContinueAsGuestSelectors,
   googleJoinButtonSelectors,
   googleMicrophoneButtonSelectors,
   googleCameraButtonSelectors,
@@ -463,13 +464,32 @@ export async function joinGoogleMeeting(
     // Anonymous flow: enter bot name and ask to join
     log("Attempting to find name input field...");
 
-    const { handle: nameHandle, selector: nameFieldSelector } = await waitForAnySelector(
+    // A signed-out browser may first get the "Continue as guest" chooser; the
+    // name input renders only once it is clicked. Wait for either, inside one budget.
+    const nameBudgetMs = 120000;
+    const nameStarted = Date.now();
+    const first = await waitForAnySelector(
       page,
-      googleNameInputSelectors,
-      120000,
-      "name input",
+      [...googleNameInputSelectors, ...googleContinueAsGuestSelectors],
+      nameBudgetMs,
+      "name input or guest chooser",
       refused("lobby, name input")
     );
+    let nameHandle = first.handle;
+    let nameFieldSelector = first.selector;
+    if (googleContinueAsGuestSelectors.includes(first.selector)) {
+      await clickHandle(first.handle, "continue_as_guest");
+      log(`Clicked "Continue as guest" (via ${first.selector}).`);
+      const name = await waitForAnySelector(
+        page,
+        googleNameInputSelectors,
+        Math.max(10000, nameBudgetMs - (Date.now() - nameStarted)),
+        "name input",
+        refused("lobby, name input")
+      );
+      nameHandle = name.handle;
+      nameFieldSelector = name.selector;
+    }
     log("Name input field found.");
 
     await page.screenshot({ path: '/app/storage/screenshots/bot-checkpoint-0-name-field-found.png', fullPage: true });

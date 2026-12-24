@@ -28,6 +28,13 @@ The nginx LB publishes port `8083` (`TRANSCRIPTION_LB_PORT`); it least-conn bala
 workers. Ships with one worker — scale out by uncommenting `transcription-worker-2/3` in
 `docker-compose.yml` **and** `nginx.conf` (one GPU each).
 
+To apply worker, Compose, and Nginx changes without touching the bot services, run from this
+directory:
+
+```bash
+docker compose up -d --build --force-recreate --no-deps transcription-worker-1 transcription-api
+```
+
 ## Point the main stack at it
 
 In the main stack's `deploy/compose/.env`, set the **base URL** (the bot's whisper client appends

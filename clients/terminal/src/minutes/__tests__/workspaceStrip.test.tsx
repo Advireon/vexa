@@ -299,17 +299,15 @@ describe("the acts are conversations, and they are this viewer's", () => {
     return seen;
   };
 
-  it("queues a same-target act on the chat instead of opening a form", async () => {
+  it("Add users opens the form and asks no agent", async () => {
     const seen = heard();
     const { container } = panel();
     await waitFor(() => expect(acts(container).length).toBe(2));
 
     fireEvent.click(container.querySelector('[data-ws-strip-act="member"]')!);
 
-    // ADDING A MEMBER IS #1632'S ACT, and the strip is a second DOOR into it rather than a second
-    // implementation: the same typed intent, so the server maps the kind to the same ask.
-    expect(seen).toHaveLength(1);
-    expect(seen[0].intent).toEqual({ kind: "member_add", workspace: "pilot-b5e60c" });
+    expect(await screen.findByLabelText("People to invite")).toBeTruthy();
+    expect(seen).toHaveLength(0);
     // …and nothing was minted, invited or written by the press itself
     expect(api.mintInvite).not.toHaveBeenCalled();
     expect(container.querySelector("[data-ws-invite]")).toBeNull();
@@ -339,7 +337,7 @@ describe("the acts are conversations, and they are this viewer's", () => {
 
     expect(acts(container).map((b) => b.getAttribute("data-ws-strip-act"))).toEqual(["history"]);
     // …and it is the icon alone, with its name where a name costs no room (#1634's design spec)
-    expect(acts(container)[0].getAttribute("aria-label")).toBe("History");
+    expect(acts(container)[0].textContent).toBe("History");
     expect(acts(container)[0].querySelector("svg")).toBeTruthy();
   });
 });

@@ -53,4 +53,5 @@ core/meetings/services/bot/runtime/native-meeting/**/*.node
 core/meetings/services/bot/runtime/native-meeting/**/*.so
 core/meetings/services/bot/runtime/native-meeting/**/*.so.*
 core/meetings/services/bot/runtime/native-meeting/**/*.tar.*
+.github/instructions/postman-*
 # <<< native-sdk-exclusion

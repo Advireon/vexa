@@ -52,6 +52,16 @@ describe("the sidebar by workspace (home2)", () => {
     expect(screen.getByRole("button", { name: "New folder" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New room" })).toBeNull();
   });
+  it("with home2 off, New workspace is a header button when the host offers it, and absent when it does not", () => {
+    setFeatureOverride({ home2: false, rooms: false });
+    const onNewWorkspace = vi.fn();
+    const rail = (f?: () => void) => <Rail rows={rows()} folders={F} selKey="" onSelect={() => {}} onNewChat={() => {}} onDeleteChat={() => {}} onNewWorkspace={f} />;
+    const { rerender } = render(rail(onNewWorkspace));
+    fireEvent.click(screen.getByRole("button", { name: "New workspace" }));
+    expect(onNewWorkspace).toHaveBeenCalledTimes(1);
+    rerender(rail(undefined));                                         // the admin account
+    expect(screen.queryByRole("button", { name: "New workspace" })).toBeNull();
+  });
   it("the header is one + New menu: New chat, New room, New workspace; no bell, compass, # or collapse (home2)", () => {
     setFeatureOverride({ home2: true, rooms: true });
     const onHome = vi.fn(), onNewRoom = vi.fn(), onNewWorkspace = vi.fn();

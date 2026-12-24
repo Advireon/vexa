@@ -105,7 +105,7 @@ describe("the three viewers' lines", () => {
     expect(row(facts)).toBe("you, Jane Smith and 2 more · 9 pages");
     expect(lastChangeSentence(board)).toBe("Jane Smith changed the governing board page 2 hours ago");
     expect(stripActs({ kind: "group", owner: true, remote: REMOTE }).map((a) => a.label))
-      .toEqual(["Add a member", "History"]);              // no repo buttons (UI decisions 11)
+      .toEqual(["Add users", "History"]);              // no repo buttons (UI decisions 11)
     // you first, then whoever is written down; the two nobody has named are in the "2 more"
     expect(avatarPeople(facts).map((a) => initialsOf(a.name))).toEqual(["AR", "JS"]);
   });

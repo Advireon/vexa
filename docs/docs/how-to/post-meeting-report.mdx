@@ -14,10 +14,18 @@ workspaces of everyone who was in the room.
 ## What you get
 
 - **One report per meeting.** One agent turn reads the transcript and writes the report. It is the
-  same text for everyone in the room, and it is kept on the meeting, beside its transcript.
+  same text for everyone in the room, and it is kept on the meeting, beside its transcript. It ends
+  with an **Action items** section: one line per agreed item, `- Owner — action (due date)`, with
+  `Unassigned` where nobody took it on.
 - **A mail.** The organiser gets the report in the body of a mail, with one link into the terminal
-  already opened on that meeting. Attendees inside your domains get the same report and a button
-  into a chat. Both need the deployment to send mail.
+  already opened on that meeting, and the full transcript attached as a `.txt` file
+  (`[hh:mm:ss] Speaker: text`, one line per segment). Attendees inside your domains get the same
+  report and a button into a chat. Both need the deployment to send mail.
+- **The summary as a file.** The organiser, the other members of the meeting's workspace and the
+  attendees each get `summary-<title>-<id>.md` attached: the title, the date, everyone who spoke
+  (read from the transcript, in the order they first spoke) and the report. The organiser and
+  workspace members also get the transcript `.txt`; attendees get only the summary. If the
+  transcript can't be read, the summary is still attached, without its **Speakers** line.
 - **A copy in each workspace.** Every attendee's own workspace, the organiser's included, receives
   `kg/entities/meeting/<date>-<slug>.md` with the report, and one line in
   `kg/entities/meeting/index.md`. Each commitment the report names for a person is offered to them
@@ -65,7 +73,11 @@ flows has no routines (`501 routines_need_flows`).
 2. **`process_meeting`.** One agent turn writes the report. agent-api mounts every workspace of the
    person read-only for this turn, so it cannot write into one.
 3. **`email_minutes` and `email_attendees`.** The report goes out verbatim, with a link into the
-   terminal (organiser) or a chat button (attendees).
+   terminal (organiser) or a chat button (attendees). Every one of these mails carries the report
+   as `summary-<title>-<id>.md`, its speakers read from `GET /transcripts/by-id/{id}`. The
+   organiser's mail also carries the transcript, read from the same route, as a `.txt` attachment; when no report was written it
+   rides the `recording` mail instead. A transcript that cannot be read leaves the mail without the
+   file and logs a warning; it never stops the mail.
 4. **`propose_call_changes`.** Only for a call held in a chat: the report becomes proposals in that
    chat, waiting for its owner.
 5. **`drop_to_attendees`.** Plain code, no agent turn: the same report is written into each

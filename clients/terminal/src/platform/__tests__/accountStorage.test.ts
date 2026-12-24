@@ -60,8 +60,20 @@ describe("account-scoped browser storage", () => {
   it("keys outside the vexa namespace, the theme and the account marker are not scoped", () => {
     expect(scopedKey("other", "36")).toBe("other");
     expect(scopedKey("vexa.terminal.theme", "36")).toBe("vexa.terminal.theme");
+    expect(scopedKey("vexa.terminalMode", "36")).toBe("vexa.terminalMode");
     expect(scopedKey(ACCOUNT_KEY, "36")).toBe(ACCOUNT_KEY);
     expect(scopedKey("vexa.openWorkspace", "36")).not.toBe("vexa.openWorkspace");
+  });
+
+  it("the terminal shape chosen by one account is the shape the next account loads", () => {
+    installAccountScope();
+    adoptAccount("36");
+    localStorage.setItem("vexa.terminalMode", "minutes");
+    expect(adoptAccount("99")).toBe("changed");   // the tab moves to the company account
+    uninstallAccountScope();
+    installAccountScope();                        // …and reloads
+    adoptAccount("99");
+    expect(localStorage.getItem("vexa.terminalMode")).toBe("minutes");
   });
 
   it("an unknown account reads nothing another account stored", () => {

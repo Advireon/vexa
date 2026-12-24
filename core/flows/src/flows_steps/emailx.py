@@ -350,7 +350,12 @@ def _deliver(conn, needs_login: bool, addr: str, pw: str, msg) -> None:
             raise mt.classify(e, "smtp", host, port, phase="send") from e
 
 
-def send(to: str, subject: str, body: str, *, in_reply_to: str | None = None) -> str:
+#: One file carried by a mail: (filename, content, MIME type such as "text/plain").
+Attachment = tuple[str, bytes, str]
+
+
+def send(to: str, subject: str, body: str, *, in_reply_to: str | None = None,
+         attachments: list[Attachment] | None = None) -> str:
     refused = relay_refusal(to)
     if refused:
         raise MailSuppressed(to, refused)
@@ -362,6 +367,10 @@ def send(to: str, subject: str, body: str, *, in_reply_to: str | None = None) ->
     if in_reply_to:
         m["In-Reply-To"] = m["References"] = in_reply_to
     m.set_content(body)
+    for name, data, mimetype in attachments or ():
+        maintype, _, subtype = (mimetype or "application/octet-stream").partition("/")
+        m.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream",
+                         filename=name)
     conn, needs_login = _capture_conn() if divert else _smtp()
     _deliver(conn, needs_login, addr, pw, m)
     return m["Message-ID"]

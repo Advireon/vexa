@@ -115,24 +115,27 @@ const act = (container: HTMLElement, id: string) => container.querySelector<HTML
 
 // ── 1 + 2 · what a press means ───────────────────────────────────────────────────────────────────
 
-describe("the three membership controls hand the act to the chat", () => {
-  it("Add a member… posts the act naming this workspace, and mints nothing", async () => {
+describe("the membership controls: adding is a form, changing and removing go to the chat", () => {
+  it("Add users… opens the form, asks no agent, and re-reads the roster once people are added", async () => {
     asOwner();
     const container = await shared();
     await screen.findByText("jsmith@example.com");
     const before = fetched.mock.calls.length;
 
     fireEvent.click(act(container, "member-add")!);
+    const field = await screen.findByLabelText("People to invite");
+    expect(fetched.mock.calls.length).toBe(before);   // opening the form changes nothing
+    const rosterReads = vi.mocked(api.listWorkspaceMembers).mock.calls.length;
 
-    expect(asks).toHaveLength(1);
-    expect(asks[0].intent).toEqual({ kind: "member_add", workspace: SLUG });
-    expect(asks[0].display).toBe(`Add a member: ${SLUG}`);
-    expect(asks[0].hidden).toBeUndefined();          // the person pressed it; they see it
-    // THE DEFECT ITSELF: the page used to mint an invite with a role nobody had been asked about.
+    fireEvent.change(field, { target: { value: "ruth@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+
+    await waitFor(() => expect(fetched.mock.calls.some(([u]) => u === "/api/workspace/members/add")).toBe(true));
+    const sent = fetched.mock.calls.find(([u]) => u === "/api/workspace/members/add")!;
+    expect(JSON.parse(String((sent[1] as RequestInit).body))).toEqual({ workspace: SLUG, person: "ruth@example.com", role: "write" });
+    await waitFor(() => expect(vi.mocked(api.listWorkspaceMembers).mock.calls.length).toBeGreaterThan(rosterReads));
+    expect(asks).toHaveLength(0);
     expect(api.mintInvite).not.toHaveBeenCalled();
-    expect(fetched.mock.calls.length).toBe(before);
-    // no field appeared either — the agent's question is the field
-    expect(container.querySelector("input")).toBeNull();
   });
 
   it("Change role and Remove name the member their row is about", async () => {

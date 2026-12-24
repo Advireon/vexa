@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 # Configuration
 WORKER_ID = os.getenv("WORKER_ID", "1")
-MODEL_SIZE = os.getenv("MODEL_SIZE", "large-v3-turbo")
+MODEL_SIZE = os.getenv("MODEL_SIZE", "large-v3")
 
 # Device detection: Use environment variable or default to cuda for GPU containers
 # CTranslate2 (used by faster-whisper) will automatically detect and use CUDA if available
