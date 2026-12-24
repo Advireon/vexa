@@ -37,11 +37,20 @@ export interface GmeetSpeakersOptions {
    *  (the data-self-name marker can render late). Lets the channel binder pin a sticky
    *  self name it refuses to bind to any remote channel — the leak-proof backstop. */
   onSelf?: (name: string) => void;
+  /** Who else is in the room: the participant tiles other than the bot's own. Meet renders one
+   *  `data-participant-id` tile per participant, so each such tile IS a listed person, whether or
+   *  not its name text resolved — `named` and `participants` therefore carry the same count.
+   *  Called on every change and re-stated every ROSTER_RESTATE_MS; this is what lets the bot leave
+   *  a room everyone else has left. */
+  onRoster?: (named: number, participants: number) => void;
   /** Log sink (defaults to console.log). */
   log?: (msg: string) => void;
   /** Poll interval (ms). Default 500. */
   pollMs?: number;
 }
+
+/** How often an unchanged roster count is re-stated to `onRoster`. */
+export const ROSTER_RESTATE_MS = 10_000;
 
 export interface GmeetTileInfo {
   id: string;
@@ -96,6 +105,10 @@ const KNOWN_SPEAKING_CLASSES = [
 ];
 const JUNK_NAME = /^Google Participant \(|spaces\/|devices\//;
 const JUNK_PHRASES = ['let participants', 'send messages', 'turn on captions'];
+/** The local tile's own controls: Meet puts "Backgrounds and effects" (icon ligature
+ *  `visual_effects`) on your OWN tile and on no one else's, and renders no data-self-name
+ *  marker in the call. The same mark admission.ts keys the self tile on. */
+const SELF_TILE_CONTROLS = /visual_effects|backgrounds and effects/i;
 
 export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeakers {
   const pollMs = opts.pollMs ?? 250;  // responsive: track the visible active-speaker glow closely
@@ -106,6 +119,8 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
   /** Names currently lit (non-self, named) — drives start/stop hint edges. */
   const speakingNow = new Set<string>();
   const reportedSelf = new Set<string>();   // self names already reported via onSelf (fire once each)
+  let lastRosterCount: number | null = null;
+  let lastRosterAt = 0;
 
   // ── DOM reading ─────────────────────────────────────────────────
 
@@ -132,12 +147,14 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
     return tile?.getAttribute('data-participant-id') || null;
   }
 
-  // Self/host detection is PURELY STRUCTURAL — Meet's data-self-name marker, never
-  // name/aria text matching. The host tile is excluded so it can never emit a hint.
+  // Self/host detection is PURELY STRUCTURAL — Meet's data-self-name marker or the
+  // controls only the local tile carries, never name matching. The host tile is
+  // excluded so it can never emit a hint.
   function isSelf(el: HTMLElement, id: string, selfId: string | null): boolean {
     return el.hasAttribute('data-self-name')
       || !!el.querySelector('[data-self-name]')
-      || (selfId !== null && id === selfId);
+      || (selfId !== null && id === selfId)
+      || SELF_TILE_CONTROLS.test(el.textContent || '');
   }
 
   function tileSpeaking(el: HTMLElement): boolean {
@@ -179,6 +196,17 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
       if (t.self && t.name && !reportedSelf.has(t.name)) {
         reportedSelf.add(t.name);
         try { opts.onSelf?.(t.name); } catch { /* consumer error */ }
+      }
+    }
+
+    // Everyone listed besides the bot — on change, and re-stated so a late subscriber hears it.
+    if (opts.onRoster) {
+      const others = tiles.filter(t => !t.self).length;
+      const at = Date.now();
+      if (others !== lastRosterCount || at - lastRosterAt >= ROSTER_RESTATE_MS) {
+        lastRosterCount = others;
+        lastRosterAt = at;
+        try { opts.onRoster(others, others); } catch { /* consumer error */ }
       }
     }
 

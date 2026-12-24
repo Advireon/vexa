@@ -108,5 +108,57 @@ const tile = (id: string, name: string, opts: { speaking?: boolean; self?: boole
   sp.destroy();
 }
 
+{
+  // Roster: the tiles other than the bot's own, on change and re-stated after ROSTER_RESTATE_MS.
+  const reports: [number, number][] = [];
+  const realNow = Date.now;
+  let clock = 1_000_000;
+  Date.now = () => clock;
+  try {
+    setDoc(e('body', {}, [ tile('me', 'Vexa Bot', { self: true }), tile('p1', 'Alice'), tile('p2', 'Bob') ]));
+    const sp = createGmeetSpeakers({ pollMs: 10, onRoster: (n, p) => reports.push([n, p]) });
+    tick();
+    check('roster counts the others, never the bot (2 of 3 tiles)', reports.length === 1 && reports[0][0] === 2 && reports[0][1] === 2);
+    tick();
+    check('an unchanged roster is not re-reported inside the restate interval', reports.length === 1);
+    setDoc(e('body', {}, [ tile('me', 'Vexa Bot', { self: true }), tile('p1', 'Alice') ]));
+    tick();
+    check('a departure is reported at once', reports.length === 2 && reports[1][0] === 1);
+    const nameless = e('div', { 'data-participant-id': 'p3' }, []);
+    setDoc(e('body', {}, [ tile('me', 'Vexa Bot', { self: true }), nameless ]));
+    tick();
+    check('a tile whose name did not resolve still counts as someone (count stays 1, nothing new)', reports.length === 2);
+    setDoc(e('body', {}, [ tile('me', 'Vexa Bot', { self: true }) ]));
+    tick();
+    check('only the bot left → 0 others', reports.length === 3 && reports[2][0] === 0 && reports[2][1] === 0);
+    clock += 10_000;
+    tick();
+    check('the empty roster is re-stated after the restate interval', reports.length === 4 && reports[3][0] === 0);
+    sp.destroy();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+{
+  // The in-call self tile as Meet renders it now (live probe, meeting 66): no data-self-name
+  // anywhere, only the local tile's own controls. It is the bot, never "someone else".
+  const reports: number[] = [];
+  const hints: string[] = [];
+  const liveSelf = () => e('div', { 'data-participant-id': 'spaces/x/devices/445', class: 'Oaajhc' }, [
+    t('i', 'visual_effects'), t('span', 'Backgrounds and effects'), t('span', "Can't remove your tile"),
+    t('span', 'Vexa', { class: 'notranslate' }),
+  ]);
+  setDoc(e('body', {}, [ liveSelf(), tile('p1', 'Alice') ]));
+  const sp = createGmeetSpeakers({ pollMs: 10, onRoster: (n) => reports.push(n), onSpeaking: (name) => hints.push(name) });
+  tick();
+  check('self tile without data-self-name is not counted as another person', reports[0] === 1);
+  check('self tile without data-self-name never emits a hint', !hints.includes('Vexa'));
+  setDoc(e('body', {}, [ liveSelf() ]));
+  tick();
+  check('bot alone (live self-tile shape) → 0 others', reports[reports.length - 1] === 0);
+  sp.destroy();
+}
+
 if (failed) { console.error(`\n❌ gmeet-speakers: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ gmeet-speakers: glow→START/END hint edges, self-tile suppression, junk-name filter pass. (DOM scraping is live-validated.)`);

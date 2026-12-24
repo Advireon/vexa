@@ -1343,7 +1343,13 @@ export async function startCaptureBridge(
     }
     if (w.VexaBrowserUtils?.createGmeetCapture && !w.__vexaGmeetCapture) {
       w.__vexaGmeetSpeakers = w.__vexaGmeetSpeakers
-        ?? w.VexaBrowserUtils.createGmeetSpeakers?.({ log: (m: string) => w.logBot?.('[PerSpeaker] ' + m) });
+        ?? w.VexaBrowserUtils.createGmeetSpeakers?.({
+          log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
+          // Who else is listed decides when the bot leaves an emptied room (the empty-room window).
+          onRoster: (named: number, participants: number) => w.__vexaObservation?.('gmeet', {
+            type: 'roster-coverage', platform: 'google_meet', named, participants, tMs: Date.now(),
+          }, Date.now()),
+        });
       w.__vexaGmeetCapture = w.VexaBrowserUtils.createGmeetCapture({
         log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
         onAudio: (index: number, pcm: Float32Array) => {
