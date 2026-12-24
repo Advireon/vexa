@@ -28,21 +28,6 @@ The nginx LB publishes port `8083` (`TRANSCRIPTION_LB_PORT`); it least-conn bala
 workers. Ships with one worker — scale out by uncommenting `transcription-worker-2/3` in
 `docker-compose.yml` **and** `nginx.conf` (one GPU each).
 
-## Deepgram shadow comparison
-
-When `DEEPGRAM_ENABLED=true`, open `http://localhost:8083/shadow` to view recent shadow
-transcriptions. The page and its records/SSE stream use HTTP Basic authentication: enter `vexa`
-as the username and the existing `API_TOKEN` as the password. Comparison access fails closed if
-`API_TOKEN` is unset. The token is not embedded in the page or its URLs.
-
-Each worker keeps at most `DEEPGRAM_SHADOW_MAX_RECORDS` records (default `50`) in its own memory;
-no audio is stored, and records disappear when that worker restarts. With multiple workers, each
-worker has a separate record list. The page shows the
-request-received, Deepgram-request-started, response-received, and result-published timestamps,
-plus processing duration and transcript. This uses prerecorded `/v1/listen`, so the first visible
-text and complete transcript are the same event; there are no live partial results. The SSE
-endpoint is `/shadow/events`; recent records are available at `/shadow/api/records`.
-
 To apply worker, Compose, and Nginx changes without touching the bot services, run from this
 directory:
 
